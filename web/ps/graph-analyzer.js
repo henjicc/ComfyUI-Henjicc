@@ -1,0 +1,2293 @@
+/**
+ * Pure ESM ComfyUI graph analyzer & override helper for Henji Bridge (PS <-> ComfyUI).
+ * Zero browser globals required — runs identically in ComfyUI browser and Node.js tests.
+ */
+
+export const PROTOCOL_VERSION = 1;
+export const GRAPH_EXTRA_KEY = "henjicc_ps";
+
+export const WORKFLOW_CATEGORIES = Object.freeze([
+    "edit",
+    "generate",
+    "erase",
+    "upscale",
+    "tool",
+]);
+
+export const OUTPUT_ROLES = Object.freeze([
+    "edit_result",
+    "generated_layer",
+    "rgba_cutout",
+    "ps_mask",
+    "ps_selection",
+    "layer_stack",
+]);
+
+export const BLEND_MODES = Object.freeze([
+    "normal",
+    "multiply",
+    "screen",
+    "overlay",
+    "softLight",
+    "hardLight",
+    "colorDodge",
+    "linearDodge",
+    "colorBurn",
+    "linearBurn",
+    "darken",
+    "lighten",
+    "difference",
+    "exclusion",
+    "hue",
+    "saturation",
+    "color",
+    "luminosity",
+]);
+
+export const POST_PROCESS_MODES = Object.freeze([
+    "auto",
+    "align_and_blend",
+    "pixel_exact",
+    "raw",
+]);
+
+export const PARAM_TYPES = Object.freeze([
+    "picker",
+    "segments",
+    "slider",
+    "toggle",
+    "textfield",
+    "number",
+]);
+
+export const WORKFLOW_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/;
+
+const VALID_CATEGORIES = new Set(WORKFLOW_CATEGORIES);
+const VALID_OUTPUT_ROLES = new Set(OUTPUT_ROLES);
+const VALID_BLEND_MODES = new Set(BLEND_MODES);
+const VALID_POST_PROCESS_MODES = new Set(POST_PROCESS_MODES);
+
+const SUPER_OUTPUT_NAMES = [
+    "media",
+    "prompt",
+    "has_images",
+    "first_last",
+    "preset",
+    "primary_image",
+    "primary_mask",
+];
+
+const SUPER_OUTPUT_ALIASES = {
+    "Preset size": "preset",
+    "Primary image": "primary_image",
+    "Primary mask": "primary_mask",
+};
+
+const MODEL_LOADER_FIELDS = new Set([
+    "ckpt_name",
+    "unet_name",
+    "clip_name",
+    "clip_name1",
+    "clip_name2",
+    "clip_name3",
+    "vae_name",
+    "lora_name",
+    "control_net_name",
+    "model_name",
+    "style_model_name",
+    "clip_vision_name",
+    "upscale_model_name",
+    "ipadapter_file",
+    "bbox_detector",
+    "segm_detector",
+]);
+
+const INTERNAL_SKIP_PARAM_FIELDS = new Set([
+    "filename_prefix",
+    "media",
+    "upload",
+    "control_after_generate",
+    "output_mode",
+    "layer_name",
+    "role_name",
+    "save_to_disk",
+]);
+
+const SAMPLER_OR_GUIDER_CLASSES = new Set([
+    "KSampler",
+    "KSamplerAdvanced",
+    "SamplerCustom",
+    "SamplerCustomAdvanced",
+    "CFGGuider",
+    "BasicGuider",
+    "DualCFGGuider",
+    "FluxGuidance",
+    "TextEncodeQwenImageEdit",
+    "TextEncodeQwenImageEditPlus",
+    "TextEncodeQwenImage21",
+]);
+
+const DIRECT_PROMPT_ENCODER_CLASSES = new Set([
+    "TextEncodeQwenImageEdit",
+    "TextEncodeQwenImageEditPlus",
+    "TextEncodeQwenImage21",
+]);
+
+const EMPTY_LATENT_CLASSES = new Set([
+    "EmptyLatentImage",
+    "EmptySD3LatentImage",
+    "EmptyFlux2LatentImage",
+    "EmptyHunyuanLatentVideo",
+    "EmptyMochiLatentVideo",
+    "EmptyLTXVLatentVideo",
+    "EmptyCosmosLatentVideo",
+    "EmptyChromaLatentImage",
+    "SD3EmptyLatentImage",
+]);
+
+const SEED_NODE_FIELDS = {
+    KSampler: ["seed"],
+    KSamplerAdvanced: ["noise_seed"],
+    SamplerCustom: ["noise_seed"],
+    RandomNoise: ["noise_seed"],
+    FaceDetailer: ["seed"],
+    DetailerForEach: ["seed"],
+    UltimateSDUpscale: ["seed"],
+    UltimateSDUpscaleNoUpscale: ["seed"],
+};
+
+const DENOISE_NODE_CLASSES = new Set([
+    "KSampler",
+    "KSamplerAdvanced",
+    "BasicScheduler",
+    "UltimateSDUpscale",
+    "UltimateSDUpscaleNoUpscale",
+    "FaceDetailer",
+    "DetailerForEach",
+]);
+
+const LORA_NODE_CLASSES = new Set([
+    "LoraLoader",
+    "LoraLoaderModelOnly",
+]);
+
+const SAVE_OUTPUT_CLASSES = new Set([
+    "SaveImage",
+    "SaveImageAdvanced",
+    "SaveAnimatedPNG",
+    "SaveAnimatedWEBP",
+    "SaveImageWebsocket",
+    "ImageSave",
+]);
+
+const PREVIEW_OUTPUT_CLASSES = new Set([
+    "PreviewImage",
+    "MaskPreview",
+]);
+
+const ALL_VANILLA_OUTPUT_CLASSES = new Set([
+    ...SAVE_OUTPUT_CLASSES,
+    ...PREVIEW_OUTPUT_CLASSES,
+]);
+
+const LAYER_INPUT_CANDIDATE_CLASSES = new Set([
+    "LoadImage",
+    "LoadImageOutput",
+    "LoadImageMask",
+]);
+
+const MULTIPLE_OF_16_CLASSES = new Set([
+    "EmptySD3LatentImage",
+    "EmptyFlux2LatentImage",
+    "FluxGuidance",
+    "ModelSamplingFlux",
+    "ModelSamplingSD3",
+    "ModelSamplingAuraFlow",
+    "TextEncodeQwenImageEdit",
+    "TextEncodeQwenImageEditPlus",
+    "TextEncodeQwenImage21",
+    "CLIPTextEncodeFlux",
+    "CLIPTextEncodeSD3",
+    "EmptyChromaLatentImage",
+]);
+
+const MULTIPLE_OF_16_MODEL_PATTERN =
+    /(?:flux|sd3|qwen|aura|lumina|chroma|hidream|z[-_]?image|wan)/i;
+
+const PRIMITIVE_CLASSES = new Set([
+    "PrimitiveString",
+    "PrimitiveStringMultiline",
+    "PrimitiveInt",
+    "PrimitiveFloat",
+    "PrimitiveBoolean",
+    "PrimitiveNode",
+    "INTConstant",
+    "FloatConstant",
+    "BooleanConstant",
+    "StringLiteral",
+]);
+
+const MASK_SINK_CLASSES = new Set([
+    "SetLatentNoiseMask",
+    "GrowMask",
+    "FeatherMask",
+    "InvertMask",
+    "MaskComposite",
+    "MaskPreview",
+    "DifferentialDiffusion",
+    "CropMask",
+    "ThresholdMask",
+]);
+
+const INPAINT_CLASSES = new Set([
+    "VAEEncodeForInpaint",
+    "InpaintModelConditioning",
+    "SetLatentNoiseMask",
+]);
+
+const UPSCALE_CLASSES = new Set([
+    "ImageUpscaleWithModel",
+    "UpscaleModelLoader",
+    "UltimateSDUpscale",
+    "UltimateSDUpscaleNoUpscale",
+]);
+
+const CUTOUT_OR_MATTING_PATTERN =
+    /(?:rmbg|rembg|birefnet|inspyrenet|removebackground|imageremovebackground|joinimagewithalpha|segmentanything|\bsam\b|sam2|matting|cutout)/i;
+
+const REF_IMAGE_CONSUMER_PATTERN =
+    /(?:^ipadapter|^stylemodelapply|^controlnetapply|^clipvisionencode|redux)/i;
+
+// FIPS 180-4 SHA-256 constants (pure JS so HTTP LAN & Node work identically)
+const SHA256_K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+    0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+    0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function isPlainObject(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function encodeUtf8(text) {
+    const bytes = [];
+    for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        if (code < 0x80) {
+            bytes.push(code);
+        } else if (code < 0x800) {
+            bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+        } else if (code >= 0xd800 && code <= 0xdbff) {
+            const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+                bytes.push(
+                    0xf0 | (cp >> 18),
+                    0x80 | ((cp >> 12) & 0x3f),
+                    0x80 | ((cp >> 6) & 0x3f),
+                    0x80 | (cp & 0x3f),
+                );
+                i += 1;
+            } else {
+                bytes.push(0xef, 0xbf, 0xbd);
+            }
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+            bytes.push(0xef, 0xbf, 0xbd);
+        } else {
+            bytes.push(
+                0xe0 | (code >> 12),
+                0x80 | ((code >> 6) & 0x3f),
+                0x80 | (code & 0x3f),
+            );
+        }
+    }
+    return new Uint8Array(bytes);
+}
+
+export function sha256Hex(bytes) {
+    const byteLen = bytes.byteLength;
+    const paddedLen = Math.ceil((byteLen + 9) / 64) * 64;
+    const padded = new Uint8Array(paddedLen);
+    padded.set(bytes, 0);
+    padded[byteLen] = 0x80;
+
+    const bitLen = byteLen * 8;
+    const highBits = Math.floor(bitLen / 0x100000000);
+    const lowBits = bitLen >>> 0;
+    padded[paddedLen - 8] = (highBits >>> 24) & 0xff;
+    padded[paddedLen - 7] = (highBits >>> 16) & 0xff;
+    padded[paddedLen - 6] = (highBits >>> 8) & 0xff;
+    padded[paddedLen - 5] = highBits & 0xff;
+    padded[paddedLen - 4] = (lowBits >>> 24) & 0xff;
+    padded[paddedLen - 3] = (lowBits >>> 16) & 0xff;
+    padded[paddedLen - 2] = (lowBits >>> 8) & 0xff;
+    padded[paddedLen - 1] = lowBits & 0xff;
+
+    let h0 = 0x6a09e667;
+    let h1 = 0xbb67ae85;
+    let h2 = 0x3c6ef372;
+    let h3 = 0xa54ff53a;
+    let h4 = 0x510e527f;
+    let h5 = 0x9b05688c;
+    let h6 = 0x1f83d9ab;
+    let h7 = 0x5be0cd19;
+
+    const w = new Uint32Array(64);
+    for (let offset = 0; offset < paddedLen; offset += 64) {
+        for (let i = 0; i < 16; i += 1) {
+            const idx = offset + i * 4;
+            w[i] = (
+                (padded[idx] << 24) |
+                (padded[idx + 1] << 16) |
+                (padded[idx + 2] << 8) |
+                padded[idx + 3]
+            ) >>> 0;
+        }
+        for (let i = 16; i < 64; i += 1) {
+            const w15 = w[i - 15];
+            const w2 = w[i - 2];
+            const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+            const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+        }
+
+        let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+        for (let i = 0; i < 64; i += 1) {
+            const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+            const ch = (e & f) ^ (~e & g);
+            const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+            const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+            const maj = (a & b) ^ (a & c) ^ (b & c);
+            const temp2 = (S0 + maj) >>> 0;
+
+            h = g; g = f; f = e;
+            e = (d + temp1) >>> 0;
+            d = c; c = b; b = a;
+            a = (temp1 + temp2) >>> 0;
+        }
+
+        h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+        h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+    }
+
+    return [h0, h1, h2, h3, h4, h5, h6, h7]
+        .map(word => word.toString(16).padStart(8, "0"))
+        .join("");
+}
+
+/**
+ * Deterministic canonical JSON matching Python's
+ * `json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))`.
+ */
+export function canonicalJsonStringify(value) {
+    if (value === null || value === undefined) return "null";
+    const type = typeof value;
+    if (type === "boolean") return value ? "true" : "false";
+    if (type === "number") {
+        if (!Number.isFinite(value)) return "null";
+        return Object.is(value, -0) ? "0" : JSON.stringify(value);
+    }
+    if (type === "string") return JSON.stringify(value);
+    if (Array.isArray(value)) {
+        return `[${value.map(item => canonicalJsonStringify(item)).join(",")}]`;
+    }
+    if (type === "object") {
+        const keys = Object.keys(value)
+            .filter(key => value[key] !== undefined)
+            .sort();
+        return `{${keys.map(key => `${JSON.stringify(key)}:${canonicalJsonStringify(value[key])}`).join(",")}}`;
+    }
+    return "null";
+}
+
+export function canonicalContentHash(prompt, binding) {
+    return sha256Hex(encodeUtf8(canonicalJsonStringify({ prompt, binding })));
+}
+
+export function isUiWorkflowJson(data) {
+    return isPlainObject(data) && Array.isArray(data.nodes) && Array.isArray(data.links);
+}
+
+export function isComfyApiPrompt(data) {
+    if (!isPlainObject(data) || isUiWorkflowJson(data)) return false;
+    const entries = Object.entries(data);
+    if (entries.length === 0) return false;
+    return entries.every(([, node]) => (
+        isPlainObject(node) &&
+        typeof node.class_type === "string" &&
+        node.class_type.trim().length > 0 &&
+        isPlainObject(node.inputs)
+    ));
+}
+
+export function isOutputNodeClass(classType) {
+    return classType === "HenjiccOutput" || ALL_VANILLA_OUTPUT_CLASSES.has(classType);
+}
+
+export function isLayerInputCandidateClass(classType) {
+    return LAYER_INPUT_CANDIDATE_CLASSES.has(classType);
+}
+
+function normalizeNodeId(nodeId) {
+    return nodeId === null || nodeId === undefined ? "" : String(nodeId).trim();
+}
+
+function normalizeShowEntry(entry) {
+    if (typeof entry === "string" || typeof entry === "number") {
+        const nodeId = normalizeNodeId(entry);
+        return nodeId ? { nodeId } : null;
+    }
+    if (isPlainObject(entry)) {
+        const nodeId = normalizeNodeId(entry.nodeId);
+        if (!nodeId) return null;
+        return {
+            nodeId,
+            ...(typeof entry.field === "string" && entry.field.trim() ? { field: entry.field.trim() } : {}),
+            ...(typeof entry.label === "string" && entry.label.trim() ? { label: entry.label.trim() } : {}),
+            ...(entry.placement === "primary" || entry.placement === "advanced" ? { placement: entry.placement } : {}),
+        };
+    }
+    return null;
+}
+
+function normalizeHideEntry(entry) {
+    if (typeof entry === "string" || typeof entry === "number") {
+        const nodeId = normalizeNodeId(entry);
+        return nodeId ? { nodeId } : null;
+    }
+    if (isPlainObject(entry)) {
+        const nodeId = normalizeNodeId(entry.nodeId);
+        if (!nodeId) return null;
+        return {
+            nodeId,
+            ...(typeof entry.field === "string" && entry.field.trim() ? { field: entry.field.trim() } : {}),
+        };
+    }
+    return null;
+}
+
+function normalizeOutputRoleOverride(value) {
+    if (typeof value === "string" && VALID_OUTPUT_ROLES.has(value)) {
+        return { role: value };
+    }
+    if (!isPlainObject(value) || !VALID_OUTPUT_ROLES.has(value.role)) {
+        return null;
+    }
+    return {
+        role: value.role,
+        ...(typeof value.layerName === "string" && value.layerName.trim() ? { layerName: value.layerName.trim() } : {}),
+        ...(typeof value.blendMode === "string" && VALID_BLEND_MODES.has(value.blendMode) ? { blendMode: value.blendMode } : {}),
+        ...(typeof value.opacity === "number" && Number.isFinite(value.opacity)
+            ? { opacity: Math.max(0, Math.min(100, Math.round(value.opacity))) }
+            : {}),
+        ...(typeof value.postProcess === "string" && VALID_POST_PROCESS_MODES.has(value.postProcess)
+            ? { postProcess: value.postProcess }
+            : {}),
+    };
+}
+
+function normalizeLayerInputEntry(nodeId, value) {
+    const id = normalizeNodeId(nodeId);
+    if (!id) return null;
+    if (value === true) {
+        return { field: "image", required: true };
+    }
+    if (typeof value === "string" && value.trim()) {
+        return { label: value.trim(), field: "image", required: true };
+    }
+    if (!isPlainObject(value)) return null;
+    return {
+        ...(typeof value.id === "string" && value.id.trim() ? { id: value.id.trim() } : {}),
+        ...(typeof value.label === "string" && value.label.trim() ? { label: value.label.trim() } : {}),
+        field: typeof value.field === "string" && value.field.trim() ? value.field.trim() : "image",
+        required: typeof value.required === "boolean" ? value.required : true,
+    };
+}
+
+function normalizeCropStitch(raw) {
+    if (!isPlainObject(raw) || typeof raw.enabled !== "boolean") return undefined;
+    return {
+        enabled: raw.enabled,
+        contextPaddingRatio:
+            typeof raw.contextPaddingRatio === "number" && Number.isFinite(raw.contextPaddingRatio) && raw.contextPaddingRatio >= 0
+                ? raw.contextPaddingRatio
+                : 0.35,
+        minPaddingPx:
+            typeof raw.minPaddingPx === "number" && Number.isFinite(raw.minPaddingPx) && raw.minPaddingPx >= 0
+                ? Math.round(raw.minPaddingPx)
+                : 64,
+    };
+}
+
+function createEmptyOverrides() {
+    return {
+        version: PROTOCOL_VERSION,
+        showNodes: [],
+        hideNodes: [],
+        outputRoles: {},
+        layerInputs: {},
+    };
+}
+
+/**
+ * Reads and normalizes `extra.henjicc_ps` from a ComfyUI UI workflow or live LiteGraph.
+ */
+export function readGraphOverrides(uiWorkflow) {
+    const base = createEmptyOverrides();
+    const raw = isPlainObject(uiWorkflow?.extra?.[GRAPH_EXTRA_KEY])
+        ? uiWorkflow.extra[GRAPH_EXTRA_KEY]
+        : null;
+    if (!raw) return base;
+
+    if (typeof raw.workflowId === "string" && WORKFLOW_ID_RE.test(raw.workflowId.trim())) {
+        base.workflowId = raw.workflowId.trim();
+    }
+    if (typeof raw.name === "string" && raw.name.trim()) {
+        base.name = raw.name.trim().slice(0, 120);
+    }
+    if (typeof raw.category === "string" && VALID_CATEGORIES.has(raw.category)) {
+        base.category = raw.category;
+    }
+
+    if (Array.isArray(raw.showNodes)) {
+        const seen = new Set();
+        for (const item of raw.showNodes) {
+            const norm = normalizeShowEntry(item);
+            if (!norm) continue;
+            const key = `${norm.nodeId}:${norm.field ?? "*"}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            base.showNodes.push(norm.field || norm.label || norm.placement ? norm : norm.nodeId);
+        }
+    }
+
+    if (Array.isArray(raw.hideNodes)) {
+        const seen = new Set();
+        for (const item of raw.hideNodes) {
+            const norm = normalizeHideEntry(item);
+            if (!norm) continue;
+            const key = `${norm.nodeId}:${norm.field ?? "*"}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            base.hideNodes.push(norm.field ? norm : norm.nodeId);
+        }
+    }
+
+    if (isPlainObject(raw.outputRoles)) {
+        for (const [nodeId, spec] of Object.entries(raw.outputRoles)) {
+            const id = normalizeNodeId(nodeId);
+            const norm = normalizeOutputRoleOverride(spec);
+            if (id && norm) base.outputRoles[id] = norm;
+        }
+    }
+
+    if (isPlainObject(raw.layerInputs)) {
+        for (const [nodeId, spec] of Object.entries(raw.layerInputs)) {
+            const id = normalizeNodeId(nodeId);
+            const norm = normalizeLayerInputEntry(id, spec);
+            if (id && norm) base.layerInputs[id] = norm;
+        }
+    } else if (Array.isArray(raw.layerInputs)) {
+        for (const spec of raw.layerInputs) {
+            if (!isPlainObject(spec)) continue;
+            const id = normalizeNodeId(spec.nodeId);
+            const norm = normalizeLayerInputEntry(id, spec);
+            if (id && norm) base.layerInputs[id] = norm;
+        }
+    }
+
+    const cropStitch = normalizeCropStitch(raw.cropStitch);
+    if (cropStitch) base.cropStitch = cropStitch;
+
+    if (isPlainObject(raw.size)) {
+        base.size = { ...raw.size };
+    }
+
+    return base;
+}
+
+function matchEntryNode(entry, nodeId, field) {
+    if (typeof entry === "string" || typeof entry === "number") {
+        return normalizeNodeId(entry) === nodeId && field === undefined;
+    }
+    if (isPlainObject(entry)) {
+        if (normalizeNodeId(entry.nodeId) !== nodeId) return false;
+        if (field === undefined) return true;
+        return entry.field === field;
+    }
+    return false;
+}
+
+function removeNodeEntries(list, nodeId, field) {
+    return list.filter(entry => {
+        if (field === undefined) {
+            const entryNodeId = isPlainObject(entry) ? normalizeNodeId(entry.nodeId) : normalizeNodeId(entry);
+            return entryNodeId !== nodeId;
+        }
+        return !matchEntryNode(entry, nodeId, field);
+    });
+}
+
+/**
+ * Mutates `graph.extra.henjicc_ps` cleanly without touching node titles or unrelated graph metadata.
+ * Accepts either a node-scoped patch (`nodeId` non-null) or workflow-level patch (`nodeId` null/undefined).
+ */
+export function writeNodeOverride(graph, nodeId, patch) {
+    if (!isPlainObject(graph)) {
+        throw new TypeError("graph must be an object");
+    }
+    const next = readGraphOverrides(graph);
+    const id = normalizeNodeId(nodeId);
+    const p = isPlainObject(patch) ? patch : {};
+
+    // Workflow-level metadata updates
+    if ("workflowId" in p) {
+        if (typeof p.workflowId === "string" && WORKFLOW_ID_RE.test(p.workflowId.trim())) {
+            next.workflowId = p.workflowId.trim();
+        } else {
+            delete next.workflowId;
+        }
+    }
+    if ("name" in p) {
+        if (typeof p.name === "string" && p.name.trim()) {
+            next.name = p.name.trim().slice(0, 120);
+        } else {
+            delete next.name;
+        }
+    }
+    if ("category" in p) {
+        if (typeof p.category === "string" && VALID_CATEGORIES.has(p.category)) {
+            next.category = p.category;
+        } else {
+            delete next.category;
+        }
+    }
+    if ("cropStitch" in p) {
+        const normalizedCrop = normalizeCropStitch(p.cropStitch);
+        if (normalizedCrop) {
+            next.cropStitch = normalizedCrop;
+        } else {
+            delete next.cropStitch;
+        }
+    }
+    if ("size" in p) {
+        if (isPlainObject(p.size)) {
+            next.size = { ...p.size };
+        } else {
+            delete next.size;
+        }
+    }
+
+    // Node-level overrides
+    if (id) {
+        const field = typeof p.field === "string" && p.field.trim() ? p.field.trim() : undefined;
+
+        if ("expose" in p) {
+            if (p.expose === true) {
+                next.hideNodes = removeNodeEntries(next.hideNodes, id, field);
+                next.showNodes = removeNodeEntries(next.showNodes, id, field);
+                if (field || p.label || p.placement) {
+                    next.showNodes.push({
+                        nodeId: id,
+                        ...(field ? { field } : {}),
+                        ...(typeof p.label === "string" && p.label.trim() ? { label: p.label.trim() } : {}),
+                        ...(p.placement === "primary" || p.placement === "advanced" ? { placement: p.placement } : {}),
+                    });
+                } else {
+                    next.showNodes.push(id);
+                }
+            } else if (p.expose === false) {
+                next.showNodes = removeNodeEntries(next.showNodes, id, field);
+                next.hideNodes = removeNodeEntries(next.hideNodes, id, field);
+                next.hideNodes.push(field ? { nodeId: id, field } : id);
+            } else if (p.expose === null) {
+                next.showNodes = removeNodeEntries(next.showNodes, id, field);
+                next.hideNodes = removeNodeEntries(next.hideNodes, id, field);
+            }
+        }
+
+        if ("outputRole" in p) {
+            if (p.outputRole === null || p.outputRole === false || p.outputRole === "") {
+                delete next.outputRoles[id];
+            } else {
+                const norm = normalizeOutputRoleOverride(p.outputRole);
+                if (norm) next.outputRoles[id] = norm;
+            }
+        }
+
+        if ("layerInput" in p) {
+            if (p.layerInput === null || p.layerInput === false) {
+                delete next.layerInputs[id];
+            } else {
+                const norm = normalizeLayerInputEntry(id, p.layerInput);
+                if (norm) next.layerInputs[id] = norm;
+            }
+        }
+    } else {
+        if (Array.isArray(p.showNodes)) {
+            next.showNodes = p.showNodes
+                .map(normalizeShowEntry)
+                .filter(Boolean)
+                .map(entry => (entry.field || entry.label || entry.placement ? entry : entry.nodeId));
+        }
+        if (Array.isArray(p.hideNodes)) {
+            next.hideNodes = p.hideNodes
+                .map(normalizeHideEntry)
+                .filter(Boolean)
+                .map(entry => (entry.field ? entry : entry.nodeId));
+        }
+        if (isPlainObject(p.outputRoles)) {
+            next.outputRoles = {};
+            for (const [key, spec] of Object.entries(p.outputRoles)) {
+                const norm = normalizeOutputRoleOverride(spec);
+                if (norm) next.outputRoles[normalizeNodeId(key)] = norm;
+            }
+        }
+        if (isPlainObject(p.layerInputs)) {
+            next.layerInputs = {};
+            for (const [key, spec] of Object.entries(p.layerInputs)) {
+                const norm = normalizeLayerInputEntry(key, spec);
+                if (norm) next.layerInputs[normalizeNodeId(key)] = norm;
+            }
+        }
+    }
+
+    if (!isPlainObject(graph.extra)) {
+        graph.extra = {};
+    }
+    graph.extra[GRAPH_EXTRA_KEY] = next;
+    return next;
+}
+
+/**
+ * Recursively walks a LiteGraph or serialized ComfyUI UI workflow, including Subgraphs.
+ * Supports live `node.subgraph`, `graph.subgraphs` (Map/Object), and serialized `definitions.subgraphs`.
+ */
+export function walkUiGraph(graph, visitor) {
+    if (!isPlainObject(graph) || typeof visitor !== "function") return;
+
+    const subgraphDefs = new Map();
+    const registerSubgraphMap = source => {
+        if (!source) return;
+        if (source instanceof Map) {
+            for (const [key, sub] of source.entries()) {
+                if (isPlainObject(sub)) subgraphDefs.set(String(key), sub);
+            }
+        } else if (Array.isArray(source)) {
+            for (const sub of source) {
+                if (isPlainObject(sub) && sub.id != null) {
+                    subgraphDefs.set(String(sub.id), sub);
+                }
+            }
+        } else if (isPlainObject(source)) {
+            for (const [key, sub] of Object.entries(source)) {
+                if (isPlainObject(sub)) subgraphDefs.set(String(key), sub);
+            }
+        }
+    };
+
+    registerSubgraphMap(graph.subgraphs);
+    registerSubgraphMap(graph.definitions?.subgraphs);
+
+    const activeStack = new Set();
+
+    const visitGraph = (currentGraph, parentPath, depth) => {
+        if (!isPlainObject(currentGraph) || activeStack.has(currentGraph)) return;
+        activeStack.add(currentGraph);
+        try {
+            const nodes = Array.isArray(currentGraph.nodes)
+                ? currentGraph.nodes
+                : Array.isArray(currentGraph._nodes)
+                    ? currentGraph._nodes
+                    : [];
+
+            for (const node of nodes) {
+                if (!isPlainObject(node)) continue;
+                const localId = node.id != null ? String(node.id) : "";
+                const path = localId ? [...parentPath, localId] : [...parentPath];
+                const executionId = path.join(":");
+
+                visitor(node, {
+                    graph: currentGraph,
+                    depth,
+                    path,
+                    executionId,
+                });
+
+                const nested = isPlainObject(node.subgraph)
+                    ? node.subgraph
+                    : typeof node.type === "string" && subgraphDefs.has(node.type)
+                        ? subgraphDefs.get(node.type)
+                        : null;
+
+                if (nested) {
+                    visitGraph(nested, path, depth + 1);
+                }
+            }
+        } finally {
+            activeStack.delete(currentGraph);
+        }
+    };
+
+    visitGraph(graph, [], 0);
+}
+
+/**
+ * Resolves a live LiteGraph node's execution ID relative to `rootGraph` (e.g. `"5"` or `"12:5"`).
+ */
+export function resolveExecutionNodeId(node, rootGraph) {
+    if (!node || node.id == null) return "";
+    if (!rootGraph || node.graph === rootGraph) {
+        return String(node.id);
+    }
+    let found = "";
+    walkUiGraph(rootGraph, (candidate, ctx) => {
+        if (!found && candidate === node) {
+            found = ctx.executionId;
+        }
+    });
+    return found || String(node.id);
+}
+
+export function getNodeOutputRoleOverride(overrides, nodeId) {
+    const id = normalizeNodeId(nodeId);
+    if (!id || !isPlainObject(overrides?.outputRoles)) return null;
+    const raw = overrides.outputRoles[id];
+    const norm = normalizeOutputRoleOverride(raw);
+    return norm ? norm.role : null;
+}
+
+export function isNodeLayerInputOverride(overrides, nodeId) {
+    const id = normalizeNodeId(nodeId);
+    if (!id || !isPlainObject(overrides?.layerInputs)) return false;
+    return Object.hasOwn(overrides.layerInputs, id);
+}
+
+export function isNodeExposedOverride(overrides, nodeId) {
+    const id = normalizeNodeId(nodeId);
+    if (!id || !isPlainObject(overrides)) return null;
+    const isHidden = (overrides.hideNodes ?? []).some(entry => {
+        if (typeof entry === "string" || typeof entry === "number") {
+            return normalizeNodeId(entry) === id;
+        }
+        return isPlainObject(entry) && normalizeNodeId(entry.nodeId) === id && !entry.field;
+    });
+    if (isHidden) return false;
+    const isShown = (overrides.showNodes ?? []).some(entry => {
+        if (typeof entry === "string" || typeof entry === "number") {
+            return normalizeNodeId(entry) === id;
+        }
+        return isPlainObject(entry) && normalizeNodeId(entry.nodeId) === id;
+    });
+    if (isShown) return true;
+    return null;
+}
+
+function compareNodeIds(a, b) {
+    const numA = Number(a);
+    const numB = Number(b);
+    const aIsNum = Number.isFinite(numA) && String(numA) === a;
+    const bIsNum = Number.isFinite(numB) && String(numB) === b;
+    if (aIsNum && bIsNum) return numA - numB;
+    if (aIsNum) return -1;
+    if (bIsNum) return 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function parseLink(value) {
+    if (!Array.isArray(value) || value.length !== 2) return null;
+    const [rawNodeId, rawSlot] = value;
+    if (
+        (typeof rawNodeId !== "string" && typeof rawNodeId !== "number") ||
+        typeof rawSlot !== "number" ||
+        !Number.isInteger(rawSlot) ||
+        rawSlot < 0
+    ) {
+        return null;
+    }
+    return { sourceNodeId: String(rawNodeId), slot: rawSlot };
+}
+
+function buildGraphIndex(prompt) {
+    const sortedNodeIds = Object.keys(prompt).sort(compareNodeIds);
+    const incoming = new Map();
+    const outgoing = new Map();
+
+    for (const nodeId of sortedNodeIds) {
+        incoming.set(nodeId, []);
+        outgoing.set(nodeId, []);
+    }
+
+    for (const targetNodeId of sortedNodeIds) {
+        const node = prompt[targetNodeId];
+        const inputEntries = Object.entries(node.inputs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        for (const [inputField, value] of inputEntries) {
+            const link = parseLink(value);
+            if (!link || !prompt[link.sourceNodeId]) continue;
+            incoming.get(targetNodeId).push({
+                inputField,
+                sourceNodeId: link.sourceNodeId,
+                sourceSlot: link.slot,
+            });
+            outgoing.get(link.sourceNodeId).push({
+                sourceSlot: link.slot,
+                targetNodeId,
+                targetField: inputField,
+            });
+        }
+    }
+
+    return { prompt, sortedNodeIds, incoming, outgoing };
+}
+
+/**
+ * Parses a ComfyUI `/object_info` input spec (supports both legacy `[string[], cfg]`
+ * and ComfyUI V3 `["COMBO", { options: string[] }]` formats).
+ */
+export function extractObjectInfoFieldSpec(objectInfo, classType, inputName) {
+    if (!isPlainObject(objectInfo)) return null;
+    const nodeDef = objectInfo[classType];
+    if (!isPlainObject(nodeDef) || !isPlainObject(nodeDef.input)) return null;
+    const required = isPlainObject(nodeDef.input.required) ? nodeDef.input.required : undefined;
+    const optional = isPlainObject(nodeDef.input.optional) ? nodeDef.input.optional : undefined;
+    const spec = required?.[inputName] ?? optional?.[inputName];
+    if (!Array.isArray(spec) || spec.length === 0) return null;
+
+    const first = spec[0];
+    const cfg = isPlainObject(spec[1]) ? spec[1] : undefined;
+
+    if (Array.isArray(first)) {
+        const options = first
+            .filter(item => typeof item === "string" || typeof item === "number")
+            .map(item => String(item));
+        return { kind: "combo", options };
+    }
+
+    if (first === "COMBO") {
+        const rawOptions = Array.isArray(cfg?.options) ? cfg.options : [];
+        const options = rawOptions
+            .filter(item => typeof item === "string" || typeof item === "number")
+            .map(item => String(item));
+        return { kind: "combo", options };
+    }
+
+    const min = typeof cfg?.min === "number" && Number.isFinite(cfg.min) ? cfg.min : undefined;
+    const max = typeof cfg?.max === "number" && Number.isFinite(cfg.max) ? cfg.max : undefined;
+    const step = typeof cfg?.step === "number" && Number.isFinite(cfg.step) ? cfg.step : undefined;
+
+    if (first === "INT") return { kind: "int", min, max, step };
+    if (first === "FLOAT") return { kind: "float", min, max, step };
+    if (first === "BOOLEAN") return { kind: "boolean" };
+    if (first === "STRING") return { kind: "string" };
+    return null;
+}
+
+function fieldKey(nodeId, field) {
+    return `${nodeId}:${field}`;
+}
+
+function sanitizeParamId(nodeId, field) {
+    const safeNode = String(nodeId).replace(/[^a-zA-Z0-9_-]/g, "_");
+    const safeField = String(field).replace(/[^a-zA-Z0-9_-]/g, "_");
+    return `node_${safeNode}_${safeField}`;
+}
+
+function slugify(value, fallback) {
+    const cleaned = String(value ?? "")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_\u4e00-\u9fff]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+    return cleaned || fallback;
+}
+
+function isStringPassThroughNode(classType) {
+    return (
+        /^PrimitiveString/i.test(classType) ||
+        /^StringConcat/i.test(classType) ||
+        /^StringReplace/i.test(classType) ||
+        /^StringFunction/i.test(classType) ||
+        classType === "PrimitiveNode" ||
+        classType === "StringLiteral" ||
+        classType === "Text Multiline" ||
+        /^ShowText/i.test(classType)
+    );
+}
+
+function traceUpstreamStringLiteral(graph, startNodeId, visited = new Set()) {
+    if (visited.has(startNodeId)) return null;
+    visited.add(startNodeId);
+    const node = graph.prompt[startNodeId];
+    if (!node) return null;
+
+    const candidateFields = [
+        "prompt", "text", "value", "string", "string_a",
+        "text_a", "t5xxl", "clip_l", "text_g", "text_l",
+    ];
+
+    for (const field of candidateFields) {
+        if (!(field in node.inputs)) continue;
+        const val = node.inputs[field];
+        if (typeof val === "string") {
+            return { nodeId: startNodeId, field };
+        }
+        const link = parseLink(val);
+        if (link && graph.prompt[link.sourceNodeId]) {
+            const upstream = graph.prompt[link.sourceNodeId];
+            if (isStringPassThroughNode(upstream.class_type)) {
+                const found = traceUpstreamStringLiteral(graph, link.sourceNodeId, visited);
+                if (found) return found;
+            }
+        }
+    }
+    return null;
+}
+
+function traceUpstreamNumericLiteral(graph, nodeId, field, visited = new Set()) {
+    const node = graph.prompt[nodeId];
+    if (!node || !(field in node.inputs)) return null;
+    const val = node.inputs[field];
+    if (typeof val === "number" && Number.isFinite(val)) {
+        return { nodeId, field };
+    }
+    const link = parseLink(val);
+    if (!link || visited.has(link.sourceNodeId)) return null;
+    visited.add(link.sourceNodeId);
+    const upstream = graph.prompt[link.sourceNodeId];
+    if (!upstream) return null;
+
+    for (const candidate of ["value", "seed", "noise_seed", "int", "number", "width", "height"]) {
+        if (!(candidate in upstream.inputs)) continue;
+        const found = traceUpstreamNumericLiteral(graph, link.sourceNodeId, candidate, visited);
+        if (found) return found;
+    }
+    return null;
+}
+
+function isTextEncoderClass(classType) {
+    return (
+        DIRECT_PROMPT_ENCODER_CLASSES.has(classType) ||
+        /TextEncode/i.test(classType) ||
+        classType === "CLIPTextEncode"
+    );
+}
+
+function isConditioningPassThrough(classType) {
+    return (
+        /^Conditioning/i.test(classType) ||
+        classType === "FluxGuidance" ||
+        classType === "InpaintModelConditioning" ||
+        /^ControlNetApply/i.test(classType) ||
+        classType === "ReferenceLatent" ||
+        classType === "StyleModelApply" ||
+        classType === "DifferentialDiffusion"
+    );
+}
+
+function traceConditioningToPrompt(graph, startNodeId, branch, visited = new Set()) {
+    if (visited.has(startNodeId)) return null;
+    visited.add(startNodeId);
+    const node = graph.prompt[startNodeId];
+    if (!node) return null;
+
+    if (isTextEncoderClass(node.class_type)) {
+        return traceUpstreamStringLiteral(graph, startNodeId);
+    }
+    if (isStringPassThroughNode(node.class_type)) {
+        return traceUpstreamStringLiteral(graph, startNodeId);
+    }
+    if (!isConditioningPassThrough(node.class_type)) {
+        return null;
+    }
+
+    const fieldsToFollow = [];
+    if (branch in node.inputs) {
+        fieldsToFollow.push(branch);
+    } else {
+        for (const candidate of [
+            "conditioning", "conditioning_1", "conditioning_2",
+            "conditioning_to", "conditioning_from", "cond",
+        ]) {
+            if (candidate in node.inputs) fieldsToFollow.push(candidate);
+        }
+    }
+
+    for (const field of fieldsToFollow) {
+        const link = parseLink(node.inputs[field]);
+        if (!link) continue;
+        const found = traceConditioningToPrompt(graph, link.sourceNodeId, branch, visited);
+        if (found) return found;
+    }
+    return null;
+}
+
+function inferPrompts(graph, existingPrompt, existingNegative) {
+    let promptBinding = existingPrompt;
+    let negativeBinding = existingNegative;
+
+    if (promptBinding && negativeBinding) {
+        return { prompt: promptBinding, negativePrompt: negativeBinding };
+    }
+
+    for (const nodeId of graph.sortedNodeIds) {
+        const node = graph.prompt[nodeId];
+        if (!DIRECT_PROMPT_ENCODER_CLASSES.has(node.class_type)) continue;
+        if (!promptBinding) {
+            const target = traceUpstreamStringLiteral(graph, nodeId);
+            if (target) promptBinding = { ...target, kind: "text" };
+        }
+    }
+
+    const entryNodes = graph.sortedNodeIds.filter(id =>
+        SAMPLER_OR_GUIDER_CLASSES.has(graph.prompt[id].class_type),
+    );
+
+    for (const nodeId of entryNodes) {
+        const node = graph.prompt[nodeId];
+
+        if (node.class_type === "SamplerCustomAdvanced") {
+            const guiderLink = parseLink(node.inputs.guider);
+            if (guiderLink && graph.prompt[guiderLink.sourceNodeId]) {
+                const guider = graph.prompt[guiderLink.sourceNodeId];
+                if (!promptBinding) {
+                    const posLink = parseLink(guider.inputs.positive) ?? parseLink(guider.inputs.conditioning);
+                    if (posLink) {
+                        const target = traceConditioningToPrompt(graph, posLink.sourceNodeId, "positive");
+                        if (target) promptBinding = { ...target, kind: "text" };
+                    }
+                }
+                if (!negativeBinding) {
+                    const negLink = parseLink(guider.inputs.negative);
+                    if (negLink) {
+                        const target = traceConditioningToPrompt(graph, negLink.sourceNodeId, "negative");
+                        if (
+                            target &&
+                            (!promptBinding || fieldKey(target.nodeId, target.field) !== fieldKey(promptBinding.nodeId, promptBinding.field))
+                        ) {
+                            negativeBinding = target;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        const followEdges = [];
+        if ("positive" in node.inputs) {
+            followEdges.push({ field: "positive", branch: "positive" });
+        } else if (
+            (node.class_type === "BasicGuider" || node.class_type === "FluxGuidance") &&
+            "conditioning" in node.inputs
+        ) {
+            followEdges.push({ field: "conditioning", branch: "positive" });
+        }
+        if ("negative" in node.inputs) {
+            followEdges.push({ field: "negative", branch: "negative" });
+        }
+
+        for (const edge of followEdges) {
+            const link = parseLink(node.inputs[edge.field]);
+            if (!link) continue;
+            if (edge.branch === "positive" && !promptBinding) {
+                const target = traceConditioningToPrompt(graph, link.sourceNodeId, "positive");
+                if (target) promptBinding = { ...target, kind: "text" };
+            } else if (edge.branch === "negative" && !negativeBinding) {
+                const target = traceConditioningToPrompt(graph, link.sourceNodeId, "negative");
+                if (
+                    target &&
+                    (!promptBinding || fieldKey(target.nodeId, target.field) !== fieldKey(promptBinding.nodeId, promptBinding.field))
+                ) {
+                    negativeBinding = target;
+                }
+            }
+        }
+    }
+
+    if (!promptBinding) {
+        const encoders = graph.sortedNodeIds.filter(id => isTextEncoderClass(graph.prompt[id].class_type));
+        for (const encoderId of encoders) {
+            const title = graph.prompt[encoderId]._meta?.title?.toLowerCase() ?? "";
+            const target = traceUpstreamStringLiteral(graph, encoderId);
+            if (!target) continue;
+            if (/\bneg(?:ative)?\b|反向|负面/.test(title)) {
+                if (!negativeBinding) negativeBinding = target;
+            } else if (!promptBinding) {
+                promptBinding = { ...target, kind: "text" };
+            } else if (
+                !negativeBinding &&
+                fieldKey(target.nodeId, target.field) !== fieldKey(promptBinding.nodeId, promptBinding.field)
+            ) {
+                negativeBinding = target;
+            }
+        }
+    }
+
+    return { prompt: promptBinding, negativePrompt: negativeBinding };
+}
+
+function collectDownstreamHits(graph, startNodeId, startSlot) {
+    const hits = [];
+    const queue = [{
+        nodeId: startNodeId,
+        slotFilter: startSlot,
+        viaMaskTransform: false,
+        viaVaeEncode: false,
+    }];
+    const visited = new Set();
+
+    while (queue.length > 0) {
+        const current = queue.shift();
+        const visitKey = `${current.nodeId}:${current.slotFilter ?? "*"}:${current.viaMaskTransform ? 1 : 0}:${current.viaVaeEncode ? 1 : 0}`;
+        if (visited.has(visitKey)) continue;
+        visited.add(visitKey);
+
+        for (const edge of graph.outgoing.get(current.nodeId) ?? []) {
+            if (current.slotFilter !== null && edge.sourceSlot !== current.slotFilter) continue;
+            const target = graph.prompt[edge.targetNodeId];
+            if (!target) continue;
+
+            const nextViaMask =
+                current.viaMaskTransform ||
+                target.class_type === "ImageToMask" ||
+                MASK_SINK_CLASSES.has(target.class_type);
+            const nextViaVae = current.viaVaeEncode || target.class_type === "VAEEncode";
+
+            hits.push({
+                targetNodeId: edge.targetNodeId,
+                targetClass: target.class_type,
+                targetField: edge.targetField,
+                viaMaskTransform: nextViaMask,
+                viaVaeEncode: nextViaVae,
+            });
+
+            if (!isOutputNodeClass(target.class_type)) {
+                queue.push({
+                    nodeId: edge.targetNodeId,
+                    slotFilter: null,
+                    viaMaskTransform: nextViaMask,
+                    viaVaeEncode: nextViaVae,
+                });
+            }
+        }
+    }
+
+    return hits;
+}
+
+function isMaskHit(hit) {
+    if (MASK_SINK_CLASSES.has(hit.targetClass)) return true;
+    if (
+        (hit.targetClass === "InpaintModelConditioning" || hit.targetClass === "VAEEncodeForInpaint") &&
+        hit.targetField === "mask"
+    ) {
+        return true;
+    }
+    return hit.targetField === "mask" || hit.targetField === "noise_mask";
+}
+
+function scoreSourceImageCandidate(hits) {
+    let sourceScore = 0;
+    let isReference = false;
+    let hitsVaeEncode = false;
+    let hitsSamplerLatent = false;
+    let hitsReferenceLatent = false;
+
+    for (const hit of hits) {
+        const cls = hit.targetClass;
+        const field = hit.targetField;
+
+        if ((cls === "VAEEncodeForInpaint" || cls === "InpaintModelConditioning") && field === "pixels") {
+            sourceScore = Math.max(sourceScore, 100);
+        } else if (cls === "VAEEncode" && field === "pixels") {
+            hitsVaeEncode = true;
+        } else if (
+            hit.viaVaeEncode &&
+            (SAMPLER_OR_GUIDER_CLASSES.has(cls) || cls === "SetLatentNoiseMask") &&
+            (field === "latent_image" || field === "samples")
+        ) {
+            hitsSamplerLatent = true;
+        } else if (cls === "ReferenceLatent") {
+            hitsReferenceLatent = true;
+            isReference = true;
+        } else if (DIRECT_PROMPT_ENCODER_CLASSES.has(cls)) {
+            if (field === "image" || field === "image1") {
+                sourceScore = Math.max(sourceScore, 85);
+            } else if (/^image[_]?[2-9]\d*$|^ref_image/i.test(field)) {
+                isReference = true;
+            }
+        } else if (cls === "ImageUpscaleWithModel" && field === "image") {
+            sourceScore = Math.max(sourceScore, 80);
+        } else if (CUTOUT_OR_MATTING_PATTERN.test(cls) && (field === "image" || field === "images")) {
+            sourceScore = Math.max(sourceScore, 75);
+        } else if (REF_IMAGE_CONSUMER_PATTERN.test(cls) || /^image[_]?[2-9]\d*$|^ref_image/i.test(field)) {
+            isReference = true;
+        }
+    }
+
+    if (hitsVaeEncode) {
+        sourceScore = Math.max(sourceScore, hitsSamplerLatent || !hitsReferenceLatent ? 90 : 50);
+    }
+
+    return { sourceScore, isReference };
+}
+
+function inferImagesAndMasks(graph, layerNodeIds, existing) {
+    let sourceImage = existing.sourceImage;
+    let mask = existing.mask;
+    const referenceImages = existing.referenceImages ? [...existing.referenceImages] : [];
+
+    const loadCandidates = graph.sortedNodeIds.filter(id => {
+        if (layerNodeIds.has(id)) return false;
+        return LAYER_INPUT_CANDIDATE_CLASSES.has(graph.prompt[id].class_type);
+    });
+
+    const sourceCandidates = [];
+    const refCandidates = [];
+
+    for (const nodeId of loadCandidates) {
+        const node = graph.prompt[nodeId];
+        if (node.class_type === "LoadImageMask") {
+            if (!mask) mask = { nodeId, field: "image", kind: "load_image_mask" };
+            continue;
+        }
+
+        const imageHits = collectDownstreamHits(graph, nodeId, 0);
+        const maskSlotHits = collectDownstreamHits(graph, nodeId, 1);
+
+        const slot1FeedsMask = maskSlotHits.some(isMaskHit);
+        if (slot1FeedsMask && !mask) {
+            mask = { nodeId, field: "image", kind: "load_image_alpha" };
+        }
+
+        const { sourceScore, isReference } = scoreSourceImageCandidate(imageHits);
+        if (sourceScore > 0) {
+            sourceCandidates.push({ nodeId, score: sourceScore, isReference });
+        } else if (isReference) {
+            refCandidates.push(nodeId);
+        } else if (!slot1FeedsMask && imageHits.some(h => h.viaMaskTransform && isMaskHit(h))) {
+            if (!mask) mask = { nodeId, field: "image", kind: "load_image_mask" };
+        } else if (imageHits.length > 0 && !slot1FeedsMask) {
+            sourceCandidates.push({ nodeId, score: 30, isReference: false });
+        }
+    }
+
+    if (!sourceImage && sourceCandidates.length > 0) {
+        sourceCandidates.sort((a, b) => (b.score !== a.score ? b.score - a.score : compareNodeIds(a.nodeId, b.nodeId)));
+        const winner = sourceCandidates[0];
+        sourceImage = { nodeId: winner.nodeId, field: "image", kind: "load_image" };
+        for (let i = 1; i < sourceCandidates.length; i += 1) {
+            if (sourceCandidates[i].isReference) refCandidates.push(sourceCandidates[i].nodeId);
+        }
+    }
+
+    for (const refNodeId of refCandidates) {
+        if (sourceImage && refNodeId === sourceImage.nodeId) continue;
+        if (referenceImages.some(item => item.nodeId === refNodeId)) continue;
+        referenceImages.push({ nodeId: refNodeId, field: "image", kind: "load_image", maxCount: 1 });
+    }
+
+    return {
+        sourceImage,
+        mask,
+        referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
+    };
+}
+
+function inferMultipleOf(graph, requirements) {
+    for (const cls of requirements.nodeClasses) {
+        if (MULTIPLE_OF_16_CLASSES.has(cls)) return 16;
+    }
+    for (const ref of requirements.modelRefs) {
+        if (MULTIPLE_OF_16_MODEL_PATTERN.test(ref.value)) return 16;
+    }
+    for (const nodeId of graph.sortedNodeIds) {
+        const node = graph.prompt[nodeId];
+        if (node.class_type === "DualCLIPLoader" || node.class_type === "CLIPLoader") {
+            if (MULTIPLE_OF_16_MODEL_PATTERN.test(String(node.inputs.type ?? ""))) return 16;
+        }
+    }
+    return 8;
+}
+
+function inferSize(graph, requirements, existing, sizeOverride) {
+    const multipleOf = sizeOverride?.multipleOf ?? existing?.multipleOf ?? inferMultipleOf(graph, requirements);
+    let size = existing ? { ...existing, multipleOf } : undefined;
+
+    if (!size || (!size.widthTarget && !size.heightTarget && !size.superLoaderNodeId && !size.resolutionBoardNodeId)) {
+        for (const nodeId of graph.sortedNodeIds) {
+            const node = graph.prompt[nodeId];
+            if (!EMPTY_LATENT_CLASSES.has(node.class_type)) continue;
+            const widthTarget = traceUpstreamNumericLiteral(graph, nodeId, "width");
+            const heightTarget = traceUpstreamNumericLiteral(graph, nodeId, "height");
+            if (widthTarget || heightTarget) {
+                size = {
+                    ...(size ?? {}),
+                    ...(widthTarget ? { widthTarget } : {}),
+                    ...(heightTarget ? { heightTarget } : {}),
+                    multipleOf,
+                };
+                break;
+            }
+        }
+    }
+
+    if (isPlainObject(sizeOverride)) {
+        size = {
+            ...(size ?? { multipleOf }),
+            ...sizeOverride,
+            multipleOf: sizeOverride.multipleOf ?? size?.multipleOf ?? multipleOf,
+        };
+    }
+
+    return size;
+}
+
+function inferSeeds(graph) {
+    const seeds = [];
+    const seen = new Set();
+
+    for (const nodeId of graph.sortedNodeIds) {
+        const node = graph.prompt[nodeId];
+        const fields = SEED_NODE_FIELDS[node.class_type];
+        if (!fields) continue;
+        for (const field of fields) {
+            if (!(field in node.inputs)) continue;
+            const target = traceUpstreamNumericLiteral(graph, nodeId, field);
+            if (!target) continue;
+            const key = fieldKey(target.nodeId, target.field);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            seeds.push({ nodeId: target.nodeId, field: target.field, mode: "randomize" });
+        }
+    }
+
+    return seeds.length > 0 ? seeds : undefined;
+}
+
+function extractRequirements(graph) {
+    const classSet = new Set();
+    const modelRefs = [];
+    const refSeen = new Set();
+
+    for (const nodeId of graph.sortedNodeIds) {
+        const node = graph.prompt[nodeId];
+        classSet.add(node.class_type);
+
+        for (const [field, value] of Object.entries(node.inputs)) {
+            if (!MODEL_LOADER_FIELDS.has(field)) continue;
+            if (typeof value !== "string" || value.trim().length === 0) continue;
+            const key = `${node.class_type}\0${field}\0${value}`;
+            if (refSeen.has(key)) continue;
+            refSeen.add(key);
+            modelRefs.push({ classType: node.class_type, field, value });
+        }
+    }
+
+    const nodeClasses = Array.from(classSet).sort();
+    modelRefs.sort((a, b) => {
+        if (a.classType !== b.classType) return a.classType < b.classType ? -1 : 1;
+        if (a.field !== b.field) return a.field < b.field ? -1 : 1;
+        return a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
+    });
+
+    return { nodeClasses, modelRefs };
+}
+
+function collectUpstreamNodes(graph, startNodeId) {
+    const result = [];
+    const visited = new Set([startNodeId]);
+    const queue = [{ nodeId: startNodeId, depth: 0 }];
+
+    while (queue.length > 0) {
+        const { nodeId, depth } = queue.shift();
+        for (const edge of graph.incoming.get(nodeId) ?? []) {
+            if (visited.has(edge.sourceNodeId)) continue;
+            visited.add(edge.sourceNodeId);
+            const source = graph.prompt[edge.sourceNodeId];
+            if (!source) continue;
+            result.push({ nodeId: edge.sourceNodeId, classType: source.class_type, depth: depth + 1 });
+            queue.push({ nodeId: edge.sourceNodeId, depth: depth + 1 });
+        }
+    }
+
+    return result;
+}
+
+function canReachAnyTarget(graph, startNodeId, targets, excludeNodeId) {
+    const visited = new Set([startNodeId]);
+    const queue = [startNodeId];
+    while (queue.length > 0) {
+        const current = queue.shift();
+        for (const edge of graph.outgoing.get(current) ?? []) {
+            if (edge.targetNodeId === excludeNodeId) continue;
+            if (targets.has(edge.targetNodeId)) return true;
+            if (!visited.has(edge.targetNodeId)) {
+                visited.add(edge.targetNodeId);
+                queue.push(edge.targetNodeId);
+            }
+        }
+    }
+    return false;
+}
+
+function inferCategory(graph, inputs, superLoaderNode, categoryOverride) {
+    if (categoryOverride && VALID_CATEGORIES.has(categoryOverride)) {
+        return categoryOverride;
+    }
+    const rawSuperCategory = superLoaderNode?.inputs?.category;
+    if (typeof rawSuperCategory === "string" && VALID_CATEGORIES.has(rawSuperCategory)) {
+        return rawSuperCategory;
+    }
+
+    const hasPrompt = Boolean(inputs.prompt);
+    const hasSourceImage = Boolean(inputs.sourceImage);
+    const hasMask = Boolean(inputs.mask);
+
+    let hasUpscale = false;
+    let hasInpaint = false;
+    for (const nodeId of graph.sortedNodeIds) {
+        const cls = graph.prompt[nodeId].class_type;
+        if (UPSCALE_CLASSES.has(cls)) hasUpscale = true;
+        if (INPAINT_CLASSES.has(cls) || /inpaint|lama/i.test(cls)) hasInpaint = true;
+    }
+
+    if (hasUpscale && !hasPrompt) return "upscale";
+    if (hasMask && hasInpaint && !hasPrompt) return "erase";
+    if (hasSourceImage) return "edit";
+    return "generate";
+}
+
+function parseContractOutputNode(nodeId, node, fallbackRole, override) {
+    const modeInput = node.inputs.output_mode;
+    const nestedMode = isPlainObject(modeInput) ? modeInput : null;
+    const rawRole = override?.role ?? (nestedMode ? nestedMode.output_mode : modeInput) ?? node.inputs.role;
+    const role = typeof rawRole === "string" && VALID_OUTPUT_ROLES.has(rawRole) ? rawRole : fallbackRole;
+
+    const rawLayerName = override?.layerName ?? node.inputs.layer_name;
+    const layerName = typeof rawLayerName === "string" && rawLayerName.trim().length > 0
+        ? rawLayerName.trim()
+        : undefined;
+
+    const rawBlend = override?.blendMode ?? node.inputs["output_mode.blend_mode"] ?? nestedMode?.blend_mode ?? node.inputs.blend_mode;
+    const blendMode = typeof rawBlend === "string" && VALID_BLEND_MODES.has(rawBlend)
+        ? rawBlend
+        : undefined;
+
+    const rawOpacity = override?.opacity ?? node.inputs["output_mode.opacity"] ?? nestedMode?.opacity ?? node.inputs.opacity;
+    const opacity = typeof rawOpacity === "number" && Number.isFinite(rawOpacity)
+        ? Math.max(0, Math.min(100, Math.round(rawOpacity)))
+        : undefined;
+
+    const rawPost = override?.postProcess ?? node.inputs["output_mode.post_process"] ?? nestedMode?.post_process ?? node.inputs.post_process;
+    const postProcess = typeof rawPost === "string" && VALID_POST_PROCESS_MODES.has(rawPost)
+        ? rawPost
+        : undefined;
+
+    return {
+        nodeId,
+        role,
+        ...(layerName ? { layerName } : {}),
+        ...(blendMode ? { blendMode } : {}),
+        ...(opacity !== undefined ? { opacity } : {}),
+        ...(postProcess ? { postProcess } : {}),
+    };
+}
+
+function inferVanillaOutputs(graph, category, outputRoles) {
+    const allOutputIds = graph.sortedNodeIds.filter(id =>
+        ALL_VANILLA_OUTPUT_CLASSES.has(graph.prompt[id].class_type),
+    );
+    if (allOutputIds.length === 0) return [];
+
+    const saveIds = new Set(allOutputIds.filter(id => SAVE_OUTPUT_CLASSES.has(graph.prompt[id].class_type)));
+    const allOutputSet = new Set(allOutputIds);
+
+    const selectedIds = allOutputIds.filter(id => {
+        // Explicit user output role override always preserves the output node.
+        if (outputRoles?.[id]) return true;
+        if (canReachAnyTarget(graph, id, allOutputSet, id)) return false;
+        const cls = graph.prompt[id].class_type;
+        if (cls === "PreviewImage" && saveIds.size > 0) {
+            const incomingEdges = graph.incoming.get(id) ?? [];
+            const isDebugTap = incomingEdges.some(edge => canReachAnyTarget(graph, edge.sourceNodeId, saveIds, id));
+            if (isDebugTap) return false;
+        }
+        return true;
+    });
+
+    const finalIds = selectedIds.length > 0 ? selectedIds : allOutputIds;
+
+    return finalIds.map(nodeId => {
+        const node = graph.prompt[nodeId];
+        const override = normalizeOutputRoleOverride(outputRoles?.[nodeId]);
+        if (override) {
+            return {
+                nodeId,
+                role: override.role,
+                ...(override.layerName ? { layerName: override.layerName } : {}),
+                ...(override.blendMode ? { blendMode: override.blendMode } : {}),
+                ...(override.opacity !== undefined ? { opacity: override.opacity } : {}),
+                ...(override.postProcess ? { postProcess: override.postProcess } : {}),
+            };
+        }
+
+        if (node.class_type === "MaskPreview") {
+            return { nodeId, role: "ps_mask", postProcess: "pixel_exact" };
+        }
+
+        const upstream = collectUpstreamNodes(graph, nodeId);
+        const samplerDepth = upstream.find(u => SAMPLER_OR_GUIDER_CLASSES.has(u.classType))?.depth;
+        const maskToImageHit = upstream.find(u => u.classType === "MaskToImage");
+        const cutoutHit = upstream.find(u => CUTOUT_OR_MATTING_PATTERN.test(u.classType));
+
+        if (maskToImageHit && (samplerDepth === undefined || maskToImageHit.depth < samplerDepth)) {
+            return { nodeId, role: "ps_mask", postProcess: "pixel_exact" };
+        }
+        if (cutoutHit && (samplerDepth === undefined || cutoutHit.depth < samplerDepth)) {
+            return { nodeId, role: "rgba_cutout", postProcess: "pixel_exact" };
+        }
+        if (category === "upscale") {
+            return { nodeId, role: "generated_layer", postProcess: "pixel_exact" };
+        }
+        if (category === "edit" || category === "erase") {
+            return { nodeId, role: "edit_result", postProcess: "auto" };
+        }
+        return { nodeId, role: "generated_layer", postProcess: "auto" };
+    });
+}
+
+function buildParamFromNodeField(nodeId, node, field, placement, label, objectInfo, dynamicTarget) {
+    const raw = node.inputs[field];
+    if (parseLink(raw)) return null;
+    if (typeof raw !== "string" && typeof raw !== "number" && typeof raw !== "boolean") {
+        return null;
+    }
+
+    const targetClass = dynamicTarget?.classType ?? node.class_type;
+    const targetInput = dynamicTarget?.inputName ?? field;
+    const spec = extractObjectInfoFieldSpec(objectInfo, targetClass, targetInput);
+
+    let type;
+    const min = spec?.min;
+    const max = spec?.max;
+    let step = spec?.step;
+    let options;
+    let dynamicEnum;
+
+    if (typeof raw === "boolean" || spec?.kind === "boolean") {
+        type = "toggle";
+    } else if (spec?.kind === "combo") {
+        type = "picker";
+        dynamicEnum = { classType: targetClass, inputName: targetInput };
+        const optionValues = new Set(spec.options ?? []);
+        if (typeof raw === "string" && raw.length > 0) optionValues.add(raw);
+        options = Array.from(optionValues).map(value => ({ value, label: value }));
+    } else if (typeof raw === "number") {
+        if (min !== undefined && max !== undefined) {
+            type = "slider";
+            step = step ?? (spec?.kind === "int" ? 1 : 0.05);
+        } else {
+            type = "number";
+        }
+    } else {
+        type = "textfield";
+    }
+
+    return {
+        id: sanitizeParamId(nodeId, field),
+        nodeId,
+        field,
+        label,
+        placement,
+        type,
+        defaultValue: raw,
+        ...(min !== undefined ? { min } : {}),
+        ...(max !== undefined ? { max } : {}),
+        ...(step !== undefined ? { step } : {}),
+        ...(options ? { options } : {}),
+        ...(dynamicEnum ? { dynamicEnum } : {}),
+    };
+}
+
+function collectExposableNodeFields(nodeId, node, boundSpecialFields) {
+    const fields = [];
+    for (const [field, value] of Object.entries(node.inputs)) {
+        if (parseLink(value)) continue;
+        if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") continue;
+        if (boundSpecialFields.has(fieldKey(nodeId, field))) continue;
+        if (MODEL_LOADER_FIELDS.has(field)) continue;
+        if (INTERNAL_SKIP_PARAM_FIELDS.has(field) || field.startsWith("output_mode.")) continue;
+        if (LAYER_INPUT_CANDIDATE_CLASSES.has(node.class_type) && field === "image") continue;
+        fields.push(field);
+    }
+    return fields;
+}
+
+function inferCuratedParams(graph, category, boundSpecialFields, overrides, objectInfo) {
+    const params = [];
+    const seen = new Set();
+
+    const addParam = param => {
+        const key = fieldKey(param.nodeId, param.field);
+        if (seen.has(key)) return;
+        seen.add(key);
+        params.push(param);
+    };
+
+    // 1. Denoise slider on samplers/schedulers
+    const denoiseNodes = graph.sortedNodeIds.filter(id => {
+        const node = graph.prompt[id];
+        return (
+            DENOISE_NODE_CLASSES.has(node.class_type) &&
+            typeof node.inputs.denoise === "number" &&
+            Number.isFinite(node.inputs.denoise)
+        );
+    });
+
+    for (const nodeId of denoiseNodes) {
+        const node = graph.prompt[nodeId];
+        const clamped = Math.max(0, Math.min(1, Number(node.inputs.denoise)));
+        const label = denoiseNodes.length > 1
+            ? `${node._meta?.title || node.class_type} Denoise`
+            : "Denoise";
+        addParam({
+            id: sanitizeParamId(nodeId, "denoise"),
+            nodeId,
+            field: "denoise",
+            label,
+            placement: category === "edit" || category === "erase" ? "primary" : "advanced",
+            type: "slider",
+            defaultValue: clamped,
+            min: 0,
+            max: 1,
+            step: 0.05,
+        });
+    }
+
+    // 2. LoRA picker + strength_model
+    const loraNodes = graph.sortedNodeIds.filter(id => LORA_NODE_CLASSES.has(graph.prompt[id].class_type));
+    for (const nodeId of loraNodes) {
+        const node = graph.prompt[nodeId];
+        const prefix = loraNodes.length > 1 ? `${node._meta?.title || "LoRA"} (${nodeId})` : "LoRA";
+
+        if (typeof node.inputs.lora_name === "string") {
+            const spec = extractObjectInfoFieldSpec(objectInfo, node.class_type, "lora_name");
+            const optionValues = new Set(spec?.options ?? []);
+            if (node.inputs.lora_name.length > 0) optionValues.add(node.inputs.lora_name);
+            addParam({
+                id: sanitizeParamId(nodeId, "lora_name"),
+                nodeId,
+                field: "lora_name",
+                label: prefix,
+                placement: "advanced",
+                type: "picker",
+                defaultValue: node.inputs.lora_name,
+                options: Array.from(optionValues).map(value => ({ value, label: value })),
+                dynamicEnum: { classType: node.class_type, inputName: "lora_name" },
+            });
+        }
+
+        if (typeof node.inputs.strength_model === "number" && Number.isFinite(node.inputs.strength_model)) {
+            addParam({
+                id: sanitizeParamId(nodeId, "strength_model"),
+                nodeId,
+                field: "strength_model",
+                label: loraNodes.length > 1 ? `${prefix} Strength` : "LoRA Strength",
+                placement: "advanced",
+                type: "slider",
+                defaultValue: node.inputs.strength_model,
+                min: -2,
+                max: 2,
+                step: 0.05,
+            });
+        }
+    }
+
+    // 3. Primitive* nodes connected to non-prompt / non-size / non-seed slots
+    for (const nodeId of graph.sortedNodeIds) {
+        const node = graph.prompt[nodeId];
+        if (!PRIMITIVE_CLASSES.has(node.class_type)) continue;
+        const outEdges = graph.outgoing.get(nodeId) ?? [];
+        if (outEdges.length === 0) continue;
+
+        const valueField = "value" in node.inputs
+            ? "value"
+            : "string" in node.inputs
+                ? "string"
+                : "text" in node.inputs
+                    ? "text"
+                    : undefined;
+        if (!valueField) continue;
+        if (boundSpecialFields.has(fieldKey(nodeId, valueField))) continue;
+
+        const firstTarget = outEdges[0];
+        const targetNode = graph.prompt[firstTarget.targetNodeId];
+        const label = node._meta?.title?.trim() || firstTarget.targetField;
+        const param = buildParamFromNodeField(
+            nodeId,
+            node,
+            valueField,
+            "advanced",
+            label,
+            objectInfo,
+            targetNode ? { classType: targetNode.class_type, inputName: firstTarget.targetField } : undefined,
+        );
+        if (param) addParam(param);
+    }
+
+    // 4. Apply user hideNodes overrides (supports both node ID strings and { nodeId, field })
+    const hideRules = (overrides?.hideNodes ?? []).map(normalizeHideEntry).filter(Boolean);
+    const filtered = params.filter(param => !hideRules.some(rule => (
+        rule.nodeId === param.nodeId && (rule.field === undefined || rule.field === param.field)
+    )));
+
+    // 5. Apply user showNodes overrides (supports both node ID strings and { nodeId, field, label, placement })
+    const showRules = (overrides?.showNodes ?? []).map(normalizeShowEntry).filter(Boolean);
+    for (const rule of showRules) {
+        const node = graph.prompt[rule.nodeId];
+        if (!node) continue;
+
+        if (rule.field) {
+            if (!(rule.field in node.inputs)) continue;
+            const existingIdx = filtered.findIndex(p => p.nodeId === rule.nodeId && p.field === rule.field);
+            if (existingIdx >= 0) {
+                filtered[existingIdx] = {
+                    ...filtered[existingIdx],
+                    ...(rule.label ? { label: rule.label } : {}),
+                    ...(rule.placement ? { placement: rule.placement } : {}),
+                };
+                continue;
+            }
+            const label = rule.label || `${node._meta?.title?.trim() || node.class_type}: ${rule.field}`;
+            const created = buildParamFromNodeField(
+                rule.nodeId,
+                node,
+                rule.field,
+                rule.placement ?? "advanced",
+                label,
+                objectInfo,
+            );
+            if (created) filtered.push(created);
+        } else {
+            // Whole-node show: expose all eligible scalar widget fields on this node.
+            const fields = collectExposableNodeFields(rule.nodeId, node, boundSpecialFields);
+            for (const field of fields) {
+                if (hideRules.some(h => h.nodeId === rule.nodeId && h.field === field)) continue;
+                if (filtered.some(p => p.nodeId === rule.nodeId && p.field === field)) continue;
+                const label = `${node._meta?.title?.trim() || node.class_type}: ${field}`;
+                const created = buildParamFromNodeField(
+                    rule.nodeId,
+                    node,
+                    field,
+                    rule.placement ?? "advanced",
+                    label,
+                    objectInfo,
+                );
+                if (created) filtered.push(created);
+            }
+        }
+    }
+
+    return filtered;
+}
+
+function parseSuperLoaderMediaState(node) {
+    const raw = node?.inputs?.media;
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    try {
+        const parsed = JSON.parse(raw);
+        return isPlainObject(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+function superLoaderSlotName(parsedMedia, slotIndex) {
+    if (Array.isArray(parsedMedia?._output_names) && slotIndex < parsedMedia._output_names.length) {
+        const raw = parsedMedia._output_names[slotIndex];
+        return SUPER_OUTPUT_ALIASES[raw] ?? raw;
+    }
+    return SUPER_OUTPUT_NAMES[slotIndex] ?? "";
+}
+
+function mergeOverrides(uiOverrides, explicitOverrides) {
+    const base = readGraphOverrides({ extra: { [GRAPH_EXTRA_KEY]: uiOverrides } });
+    if (!isPlainObject(explicitOverrides)) return base;
+
+    const merged = {
+        ...base,
+        showNodes: [...base.showNodes],
+        hideNodes: [...base.hideNodes],
+        outputRoles: { ...base.outputRoles },
+        layerInputs: { ...base.layerInputs },
+    };
+
+    if (typeof explicitOverrides.workflowId === "string" && WORKFLOW_ID_RE.test(explicitOverrides.workflowId.trim())) {
+        merged.workflowId = explicitOverrides.workflowId.trim();
+    }
+    if (typeof explicitOverrides.name === "string" && explicitOverrides.name.trim()) {
+        merged.name = explicitOverrides.name.trim().slice(0, 120);
+    }
+    if (typeof explicitOverrides.category === "string" && VALID_CATEGORIES.has(explicitOverrides.category)) {
+        merged.category = explicitOverrides.category;
+    }
+    if (Array.isArray(explicitOverrides.showNodes)) {
+        merged.showNodes = explicitOverrides.showNodes;
+    }
+    if (Array.isArray(explicitOverrides.hideNodes)) {
+        merged.hideNodes = explicitOverrides.hideNodes;
+    }
+    if (isPlainObject(explicitOverrides.outputRoles)) {
+        for (const [nodeId, spec] of Object.entries(explicitOverrides.outputRoles)) {
+            const norm = normalizeOutputRoleOverride(spec);
+            if (norm) merged.outputRoles[normalizeNodeId(nodeId)] = norm;
+        }
+    }
+    if (isPlainObject(explicitOverrides.layerInputs)) {
+        for (const [nodeId, spec] of Object.entries(explicitOverrides.layerInputs)) {
+            const norm = normalizeLayerInputEntry(nodeId, spec);
+            if (norm) merged.layerInputs[normalizeNodeId(nodeId)] = norm;
+        }
+    } else if (Array.isArray(explicitOverrides.layerInputs)) {
+        for (const spec of explicitOverrides.layerInputs) {
+            if (!isPlainObject(spec)) continue;
+            const id = normalizeNodeId(spec.nodeId);
+            const norm = normalizeLayerInputEntry(id, spec);
+            if (id && norm) merged.layerInputs[id] = norm;
+        }
+    }
+    const crop = normalizeCropStitch(explicitOverrides.cropStitch);
+    if (crop) merged.cropStitch = crop;
+    if (isPlainObject(explicitOverrides.size)) {
+        merged.size = { ...(merged.size ?? {}), ...explicitOverrides.size };
+    }
+    return merged;
+}
+
+function hasCustomOverrides(overrides) {
+    if (!isPlainObject(overrides)) return false;
+    return Boolean(
+        overrides.category ||
+        (Array.isArray(overrides.showNodes) && overrides.showNodes.length > 0) ||
+        (Array.isArray(overrides.hideNodes) && overrides.hideNodes.length > 0) ||
+        (isPlainObject(overrides.outputRoles) && Object.keys(overrides.outputRoles).length > 0) ||
+        (isPlainObject(overrides.layerInputs) && Object.keys(overrides.layerInputs).length > 0) ||
+        overrides.cropStitch ||
+        overrides.size,
+    );
+}
+
+/**
+ * Deterministic ComfyUI API prompt analyzer producing a validated `HenjiWorkflowPackage`
+ * matching `ps_bridge/protocol.py` (`validate_workflow_package`).
+ */
+export function analyzeComfyPrompt(prompt, options = {}) {
+    if (isUiWorkflowJson(prompt)) {
+        throw new Error(
+            "ComfyUI UI workflow JSON detected (contains top-level nodes/links arrays). Please pass an API format prompt.",
+        );
+    }
+    if (!isComfyApiPrompt(prompt)) {
+        throw new Error(
+            "Invalid ComfyUI API prompt: expected a non-empty map of node IDs to { class_type, inputs }.",
+        );
+    }
+
+    const graph = buildGraphIndex(prompt);
+    const requirements = extractRequirements(graph);
+    const uiOverrides = options.uiWorkflow ? readGraphOverrides(options.uiWorkflow) : undefined;
+    const overrides = mergeOverrides(uiOverrides, options.overrides);
+
+    // --- Priority 1: Explicit contract nodes ---
+    let hasContractNodes = false;
+    let superLoaderId;
+    let resolutionBoardId;
+    const contractLayerIds = [];
+    const contractOutputIds = [];
+
+    for (const nodeId of graph.sortedNodeIds) {
+        const cls = graph.prompt[nodeId].class_type;
+        if (cls === "HenjiccSuperLoader" && !superLoaderId) {
+            superLoaderId = nodeId;
+            hasContractNodes = true;
+        } else if (cls === "HenjiccResolutionBoard" && !resolutionBoardId) {
+            resolutionBoardId = nodeId;
+            hasContractNodes = true;
+        } else if (cls === "HenjiccLayerInput") {
+            contractLayerIds.push(nodeId);
+            hasContractNodes = true;
+        } else if (cls === "HenjiccOutput") {
+            contractOutputIds.push(nodeId);
+            hasContractNodes = true;
+        }
+    }
+
+    const inputs = {};
+    const layerBindings = [];
+    const layerNodeIds = new Set();
+    const usedLayerIds = new Set();
+
+    const registerLayer = (nodeId, field, label, required, explicitId) => {
+        let baseId = explicitId ? slugify(explicitId, `layer_${nodeId}`) : slugify(label, `layer_${nodeId}`);
+        if (usedLayerIds.has(baseId)) baseId = `${baseId}_${nodeId}`;
+        usedLayerIds.add(baseId);
+        layerNodeIds.add(nodeId);
+        layerBindings.push({ id: baseId, nodeId, field, label, required });
+    };
+
+    // Contract: HenjiccSuperLoader (supports both real V3 `media` JSON schema and multi-field schema)
+    const superLoaderNode = superLoaderId ? graph.prompt[superLoaderId] : undefined;
+    if (superLoaderId && superLoaderNode) {
+        const hasMultiFieldSchema =
+            "prompt" in superLoaderNode.inputs ||
+            "source_image" in superLoaderNode.inputs ||
+            "mask_image" in superLoaderNode.inputs;
+
+        const superMultiple =
+            typeof superLoaderNode.inputs.multiple_of === "number" && superLoaderNode.inputs.multiple_of > 0
+                ? Math.round(superLoaderNode.inputs.multiple_of)
+                : inferMultipleOf(graph, requirements);
+
+        if (hasMultiFieldSchema) {
+            inputs.prompt = { nodeId: superLoaderId, field: "prompt", kind: "super_loader" };
+            if ("negative_prompt" in superLoaderNode.inputs) {
+                inputs.negativePrompt = { nodeId: superLoaderId, field: "negative_prompt" };
+            }
+            inputs.sourceImage = {
+                nodeId: superLoaderId,
+                field: "source_image" in superLoaderNode.inputs ? "source_image" : "image",
+                kind: "super_loader",
+            };
+            inputs.mask = {
+                nodeId: superLoaderId,
+                field: "mask_image" in superLoaderNode.inputs ? "mask_image" : "mask",
+                kind: "super_loader",
+            };
+            const rawMaxRefs = superLoaderNode.inputs.max_reference_images;
+            inputs.referenceImages = [{
+                nodeId: superLoaderId,
+                field: "reference_images" in superLoaderNode.inputs ? "reference_images" : "ref_images",
+                kind: "super_loader",
+                maxCount: typeof rawMaxRefs === "number" && rawMaxRefs > 0 ? Math.round(rawMaxRefs) : 8,
+            }];
+            inputs.size = {
+                superLoaderNodeId: superLoaderId,
+                ...("width" in superLoaderNode.inputs ? { widthTarget: { nodeId: superLoaderId, field: "width" } } : {}),
+                ...("height" in superLoaderNode.inputs ? { heightTarget: { nodeId: superLoaderId, field: "height" } } : {}),
+                multipleOf: superMultiple,
+            };
+        } else {
+            // Native ComfyUI-Henjicc V3 schema (`inputs: { media: JSON }`, 7 outputs)
+            const parsedMedia = parseSuperLoaderMediaState(superLoaderNode);
+            const outgoing = graph.outgoing.get(superLoaderId) ?? [];
+            const connectedSlots = new Set(outgoing.map(edge => superLoaderSlotName(parsedMedia, edge.sourceSlot)));
+            const hasConnections = connectedSlots.size > 0;
+            const usesMedia = !hasConnections || connectedSlots.has("media");
+            const usesPrompt = !hasConnections || connectedSlots.has("prompt") || usesMedia;
+            const usesPrimaryImage = !hasConnections || connectedSlots.has("primary_image") || usesMedia;
+            const usesPrimaryMask = !hasConnections || connectedSlots.has("primary_mask") || Boolean(parsedMedia?.mask_path);
+            const usesPreset = !hasConnections || connectedSlots.has("preset");
+
+            if (usesPrompt) {
+                inputs.prompt = { nodeId: superLoaderId, field: "media", kind: "super_loader" };
+            }
+            if (usesPrimaryImage) {
+                inputs.sourceImage = { nodeId: superLoaderId, field: "media", kind: "super_loader" };
+            }
+            if (usesPrimaryMask) {
+                inputs.mask = {
+                    nodeId: superLoaderId,
+                    field: "media",
+                    kind: "super_loader",
+                    ...(parsedMedia?.invert_mask === true ? { invert: true } : {}),
+                };
+            }
+            if (usesMedia) {
+                const maxRefs = parsedMedia?.profile === "qwen" ? 10 : 8;
+                inputs.referenceImages = [{
+                    nodeId: superLoaderId,
+                    field: "media",
+                    kind: "super_loader",
+                    maxCount: maxRefs,
+                }];
+            }
+            if (usesPreset || resolutionBoardId) {
+                inputs.size = {
+                    superLoaderNodeId: superLoaderId,
+                    multipleOf: superMultiple,
+                };
+            }
+        }
+    }
+
+    // Contract: HenjiccResolutionBoard
+    if (resolutionBoardId) {
+        const boardNode = graph.prompt[resolutionBoardId];
+        const parsedAlignment = typeof boardNode.inputs.alignment === "string" && /^\d+$/.test(boardNode.inputs.alignment)
+            ? Number(boardNode.inputs.alignment)
+            : undefined;
+        const boardMultiple =
+            typeof boardNode.inputs.multiple_of === "number" && boardNode.inputs.multiple_of > 0
+                ? Math.round(boardNode.inputs.multiple_of)
+                : parsedAlignment && parsedAlignment > 0
+                    ? parsedAlignment
+                    : boardNode.inputs.profile === "qwen21"
+                        ? 16
+                        : inputs.size?.multipleOf ?? inferMultipleOf(graph, requirements);
+
+        const widthField = "target_width" in boardNode.inputs
+            ? "target_width"
+            : "width" in boardNode.inputs
+                ? "width"
+                : undefined;
+        const heightField = "target_height" in boardNode.inputs
+            ? "target_height"
+            : "height" in boardNode.inputs
+                ? "height"
+                : undefined;
+
+        inputs.size = {
+            ...(inputs.size ?? { multipleOf: boardMultiple }),
+            resolutionBoardNodeId: resolutionBoardId,
+            multipleOf: boardMultiple,
+            ...(!inputs.size?.widthTarget && widthField ? { widthTarget: { nodeId: resolutionBoardId, field: widthField } } : {}),
+            ...(!inputs.size?.heightTarget && heightField ? { heightTarget: { nodeId: resolutionBoardId, field: heightField } } : {}),
+            ...(typeof boardNode.inputs.min_side === "number" ? { minSide: boardNode.inputs.min_side } : {}),
+            ...(typeof boardNode.inputs.max_side === "number" ? { maxSide: boardNode.inputs.max_side } : {}),
+            ...(typeof boardNode.inputs.megapixels === "number" ? { megapixels: boardNode.inputs.megapixels } : {}),
+        };
+    }
+
+    // Contract: HenjiccLayerInput
+    for (const nodeId of contractLayerIds) {
+        const node = graph.prompt[nodeId];
+        const field = "layer_image" in node.inputs ? "layer_image" : "image";
+        const label =
+            (typeof node.inputs.role_name === "string" && node.inputs.role_name.trim()) ||
+            (typeof node.inputs.label === "string" && node.inputs.label.trim()) ||
+            node._meta?.title?.trim() ||
+            `Layer ${nodeId}`;
+        const required = typeof node.inputs.required === "boolean" ? node.inputs.required : false;
+        registerLayer(nodeId, field, label, required);
+    }
+
+    // User layer input overrides (`extra.henjicc_ps.layerInputs`)
+    for (const [overrideNodeId, spec] of Object.entries(overrides.layerInputs)) {
+        const targetNode = graph.prompt[overrideNodeId];
+        if (!targetNode || layerNodeIds.has(overrideNodeId)) continue;
+        const label = spec.label || targetNode._meta?.title?.trim() || `Layer ${overrideNodeId}`;
+        registerLayer(overrideNodeId, spec.field || "image", label, spec.required ?? true, spec.id);
+    }
+
+    if (layerBindings.length > 0) {
+        inputs.layers = layerBindings;
+    }
+
+    // --- Priority 2: Zero-modification vanilla graph topology inference ---
+    const inferredPrompts = inferPrompts(graph, inputs.prompt, inputs.negativePrompt);
+    if (inferredPrompts.prompt) inputs.prompt = inferredPrompts.prompt;
+    if (inferredPrompts.negativePrompt) inputs.negativePrompt = inferredPrompts.negativePrompt;
+
+    const inferredImages = inferImagesAndMasks(graph, layerNodeIds, {
+        sourceImage: inputs.sourceImage,
+        mask: inputs.mask,
+        referenceImages: inputs.referenceImages,
+    });
+    if (inferredImages.sourceImage) inputs.sourceImage = inferredImages.sourceImage;
+    if (inferredImages.mask) inputs.mask = inferredImages.mask;
+    if (inferredImages.referenceImages) inputs.referenceImages = inferredImages.referenceImages;
+
+    const inferredSize = inferSize(graph, requirements, inputs.size, overrides.size);
+    if (inferredSize) inputs.size = inferredSize;
+
+    const inferredSeeds = inferSeeds(graph);
+    if (inferredSeeds) inputs.seeds = inferredSeeds;
+
+    // --- Category, outputs, curated params, cropStitch ---
+    const category = inferCategory(graph, inputs, superLoaderNode, overrides.category);
+    const defaultContractRole = category === "edit" || category === "erase" ? "edit_result" : "generated_layer";
+
+    const outputs = contractOutputIds.length > 0
+        ? contractOutputIds.map(nodeId => parseContractOutputNode(
+            nodeId,
+            graph.prompt[nodeId],
+            defaultContractRole,
+            overrides.outputRoles[nodeId],
+        ))
+        : inferVanillaOutputs(graph, category, overrides.outputRoles);
+
+    const boundSpecialFields = new Set();
+    if (inputs.prompt) boundSpecialFields.add(fieldKey(inputs.prompt.nodeId, inputs.prompt.field));
+    if (inputs.negativePrompt) boundSpecialFields.add(fieldKey(inputs.negativePrompt.nodeId, inputs.negativePrompt.field));
+    if (inputs.size?.widthTarget) boundSpecialFields.add(fieldKey(inputs.size.widthTarget.nodeId, inputs.size.widthTarget.field));
+    if (inputs.size?.heightTarget) boundSpecialFields.add(fieldKey(inputs.size.heightTarget.nodeId, inputs.size.heightTarget.field));
+    for (const seed of inputs.seeds ?? []) {
+        boundSpecialFields.add(fieldKey(seed.nodeId, seed.field));
+    }
+
+    const params = inferCuratedParams(graph, category, boundSpecialFields, overrides, options.objectInfo);
+
+    const cropStitch = overrides.cropStitch ?? {
+        enabled: category === "erase" || (category === "edit" && Boolean(inputs.mask || inputs.sourceImage)),
+        contextPaddingRatio: 0.35,
+        minPaddingPx: 64,
+    };
+
+    const binding = {
+        inputs,
+        params,
+        outputs,
+        cropStitch,
+    };
+
+    const bindingSource = hasCustomOverrides(overrides)
+        ? "custom"
+        : hasContractNodes
+            ? "contract_nodes"
+            : "auto";
+
+    const contentHash = canonicalContentHash(prompt, binding);
+    const explicitId = typeof options.id === "string" ? options.id.trim() : "";
+    const id = WORKFLOW_ID_RE.test(explicitId)
+        ? explicitId
+        : overrides.workflowId && WORKFLOW_ID_RE.test(overrides.workflowId)
+            ? overrides.workflowId
+            : `wf_${contentHash.slice(0, 12)}`;
+
+    const rawName =
+        overrides.name ||
+        (typeof options.name === "string" ? options.name.trim() : "") ||
+        (typeof options.uiWorkflow?.extra?.workflow_name === "string" ? options.uiWorkflow.extra.workflow_name.trim() : "") ||
+        "ComfyUI Workflow";
+    const name = rawName.slice(0, 120) || "ComfyUI Workflow";
+
+    const revision = Number.isInteger(options.revision) && options.revision >= 1 ? options.revision : 1;
+    const updatedAt = typeof options.updatedAt === "string" && options.updatedAt.trim()
+        ? options.updatedAt.trim()
+        : new Date().toISOString();
+
+    return {
+        schemaVersion: PROTOCOL_VERSION,
+        id,
+        name,
+        revision,
+        updatedAt,
+        contentHash,
+        category,
+        bindingSource,
+        prompt,
+        uiWorkflow: options.uiWorkflow ?? null,
+        binding,
+        requirements,
+    };
+}
+
+export const analyzeComfyApiPrompt = analyzeComfyPrompt;

@@ -1,0 +1,672 @@
+/**
+ * Sidebar publisher panel for Henji Bridge (ComfyUI <-> Photoshop).
+ * Pure vanilla DOM + safe textContent construction; no build step required.
+ */
+
+import {
+    WORKFLOW_CATEGORIES,
+    analyzeComfyPrompt,
+    readGraphOverrides,
+    writeNodeOverride,
+} from "./graph-analyzer.js";
+
+const ENGLISH_MESSAGES = {
+    "痕迹 AI · PS 桥接": "Henji AI · PS Bridge",
+    "痕迹 PS": "Henji PS",
+    "同步到痕迹AI (PS)": "Sync to Henji AI (PS)",
+    "一键同步当前工作流到 PS": "Sync Current Workflow to PS",
+    "正在同步…": "Syncing…",
+    "微调当前发布配置": "Customize Publish Settings",
+    "工作流名称": "Workflow Name",
+    "分类": "Category",
+    "自动识别": "Auto",
+    "编辑": "Edit",
+    "生成": "Generate",
+    "消除": "Erase",
+    "放大": "Upscale",
+    "工具": "Tool",
+    "局部重绘裁切回贴": "Crop & Stitch",
+    "已识别输入与输出": "Detected Inputs & Outputs",
+    "暴露给 PS 的参数": "Exposed Parameters",
+    "暂无暴露参数": "No exposed parameters",
+    "提示词": "Prompt",
+    "反向提示词": "Negative",
+    "源图": "Source Image",
+    "遮罩": "Mask",
+    "参考图 ×{n}": "Refs ×{n}",
+    "图层 ×{n}": "Layers ×{n}",
+    "尺寸": "Size",
+    "输出 ×{n}": "Outputs ×{n}",
+    "未检测到可同步节点": "No syncable nodes detected",
+    "已同步到 PS 的工作流": "Synced Workflows in PS",
+    "刷新": "Refresh",
+    "正在加载…": "Loading…",
+    "暂无已同步的工作流": "No synced workflows yet",
+    "当前": "Active",
+    "在 ComfyUI 中打开编辑": "Open in ComfyUI",
+    "删除": "Delete",
+    "确认删除": "Confirm",
+    "取消": "Cancel",
+    "当前画布为空，无法同步": "Current workflow is empty",
+    "已同步到 PS：{name} (v{revision})": "Synced to PS: {name} (v{revision})",
+    "同步失败：{error}": "Sync failed: {error}",
+    "加载工作流列表失败": "Failed to load synced workflows",
+    "已在 ComfyUI 中打开：{name}": "Opened in ComfyUI: {name}",
+    "该工作流不含画布数据，无法在 ComfyUI 中打开": "This workflow has no canvas data",
+    "打开工作流失败": "Failed to open workflow",
+    "已删除：{name}": "Deleted: {name}",
+    "删除失败": "Failed to delete workflow",
+    "在 PS 中显示参数": "Show Params in PS",
+    "在 PS 中隐藏参数": "Hide Params in PS",
+    "设为 PS 遮罩输出": "Set as PS Mask Output",
+    "取消 PS 遮罩输出": "Unset PS Mask Output",
+    "设为 PS 透明层输出": "Set as PS RGBA Cutout",
+    "取消 PS 透明层输出": "Unset PS RGBA Cutout",
+    "设为 PS 图层输入": "Set as PS Layer Input",
+    "取消 PS 图层输入": "Unset PS Layer Input",
+    "已设置节点在 PS 中显示参数": "Node params shown in PS",
+    "已设置节点在 PS 中隐藏参数": "Node params hidden in PS",
+    "已设为 PS 遮罩输出": "Marked as PS mask output",
+    "已取消 PS 遮罩输出": "Cleared PS mask output",
+    "已设为 PS 透明层输出": "Marked as PS RGBA cutout output",
+    "已取消 PS 透明层输出": "Cleared PS RGBA cutout output",
+    "已设为 PS 图层输入": "Marked as PS layer input",
+    "已取消 PS 图层输入": "Cleared PS layer input",
+    "编辑结果": "Edit Result",
+    "生成图层": "Generated Layer",
+    "透明图层": "RGBA Cutout",
+    "PS 遮罩": "PS Mask",
+    "PS 选区": "PS Selection",
+    "图层组": "Layer Stack",
+};
+
+const CATEGORY_LABELS = {
+    edit: "编辑",
+    generate: "生成",
+    erase: "消除",
+    upscale: "放大",
+    tool: "工具",
+};
+
+const OUTPUT_ROLE_LABELS = {
+    edit_result: "编辑结果",
+    generated_layer: "生成图层",
+    rgba_cutout: "透明图层",
+    ps_mask: "PS 遮罩",
+    ps_selection: "PS 选区",
+    layer_stack: "图层组",
+};
+
+const ICON_PATHS = {
+    layers: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5",
+    upload: "M12 16V3M7 8l5-5 5 5M4 15v6h16v-6",
+    refresh: "M3 12a9 9 0 0 1 15.5-6.4L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.4L3 16M3 21v-5h5",
+    chevron: "M9 6l6 6-6 6",
+    open: "M14 3h7v7M10 14L21 3M21 14v7H3V3h7",
+    trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
+};
+
+export function createTranslator(locale) {
+    const chinese = /^zh(?:[-_]|$)/i.test(locale ?? "");
+    return (message, values = {}) => {
+        const template = chinese ? message : (ENGLISH_MESSAGES[message] ?? message);
+        return template.replace(/\{(\w+)\}/g, (match, key) => String(values[key] ?? match));
+    };
+}
+
+function getLocale(app) {
+    return (
+        app?.ui?.settings?.getSettingValue?.("Comfy.Locale") ??
+        (typeof document !== "undefined" ? document.documentElement?.lang : "") ??
+        "en"
+    );
+}
+
+function createSvgIcon(name, className = "") {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.8");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    if (className) svg.setAttribute("class", className);
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", ICON_PATHS[name] ?? ICON_PATHS.layers);
+    svg.append(path);
+    return svg;
+}
+
+function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+}
+
+function readActiveWorkflowName(app) {
+    const raw =
+        app?.extensionManager?.workflow?.activeWorkflow?.filename ??
+        app?.extensionManager?.workflow?.activeWorkflow?.key ??
+        "";
+    if (typeof raw !== "string" || !raw.trim()) return "";
+    return raw.trim().replace(/\.json$/i, "");
+}
+
+function mutateGraphOverrides(app, nodeId, patch) {
+    const graph = app?.graph;
+    if (!graph) return;
+    app.canvas?.emitBeforeChange?.();
+    graph.beforeChange?.();
+    try {
+        writeNodeOverride(graph, nodeId, patch);
+    } finally {
+        graph.afterChange?.();
+        app.canvas?.emitAfterChange?.();
+    }
+    graph.setDirtyCanvas?.(true, true);
+}
+
+export function createPsBridgePanel({ container, app, api, onSync, onNotify }) {
+    const root = el("section", "henjicc-ps-panel");
+    container.replaceChildren(root);
+
+    let disposed = false;
+    let syncing = false;
+    let loadingList = false;
+    let customizeOpen = false;
+    let workflows = [];
+    let listError = "";
+    let statusMessage = "";
+    let statusIsError = false;
+    let confirmDeleteId = null;
+    let busyWorkflowId = null;
+    let listRevision = 0;
+    let draftRevision = 0;
+    let draftSnapshot = null;
+
+    const t = (msg, values) => createTranslator(getLocale(app))(msg, values);
+
+    const notify = (severity, summary, detail = "") => {
+        onNotify?.(severity, summary, detail);
+    };
+
+    const currentWorkflowId = () => readGraphOverrides(app?.graph).workflowId ?? "";
+
+    const refreshDraft = async () => {
+        if (disposed || !customizeOpen || !app?.graph) return;
+        const rev = ++draftRevision;
+        try {
+            const { output } = await app.graphToPrompt(app.graph);
+            if (disposed || rev !== draftRevision) return;
+            if (!output || Object.keys(output).length === 0) {
+                draftSnapshot = { empty: true };
+            } else {
+                const uiWorkflow = app.graph.serialize?.() ?? { extra: app.graph.extra };
+                const overrides = readGraphOverrides(uiWorkflow);
+                const fallbackName = readActiveWorkflowName(app) || "ComfyUI Workflow";
+                const pkg = analyzeComfyPrompt(output, { uiWorkflow, name: fallbackName });
+                // Analyze without hideNodes so hidden default params stay visible to toggle back on.
+                const baseline = analyzeComfyPrompt(output, {
+                    uiWorkflow,
+                    name: fallbackName,
+                    overrides: { ...overrides, hideNodes: [] },
+                });
+                const exposedKeys = new Set(pkg.binding.params.map(p => `${p.nodeId}:${p.field}`));
+                const paramItems = [];
+                const seenKeys = new Set();
+                for (const param of [...pkg.binding.params, ...baseline.binding.params]) {
+                    const key = `${param.nodeId}:${param.field}`;
+                    if (seenKeys.has(key)) continue;
+                    seenKeys.add(key);
+                    paramItems.push({ param, exposed: exposedKeys.has(key) });
+                }
+                draftSnapshot = { empty: false, pkg, overrides, paramItems };
+            }
+        } catch {
+            if (disposed || rev !== draftRevision) return;
+            draftSnapshot = { empty: true };
+        }
+        render();
+    };
+
+    const refreshWorkflows = async () => {
+        if (disposed) return;
+        const rev = ++listRevision;
+        loadingList = true;
+        listError = "";
+        render();
+        try {
+            const response = await api.fetchApi("/henjicc/ps/workflows", { method: "GET" });
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+            const data = await response.json();
+            if (disposed || rev !== listRevision) return;
+            workflows = Array.isArray(data?.workflows) ? data.workflows : [];
+        } catch {
+            if (disposed || rev !== listRevision) return;
+            listError = t("加载工作流列表失败");
+        } finally {
+            if (!disposed && rev === listRevision) {
+                loadingList = false;
+                render();
+            }
+        }
+    };
+
+    const openWorkflowInComfy = async (item) => {
+        if (busyWorkflowId || disposed) return;
+        busyWorkflowId = item.id;
+        render();
+        try {
+            const response = await api.fetchApi(`/henjicc/ps/workflows/${encodeURIComponent(item.id)}`, {
+                method: "GET",
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const pkg = await response.json();
+            if (disposed) return;
+
+            const uiWorkflow = pkg?.uiWorkflow;
+            if (!uiWorkflow || typeof uiWorkflow !== "object" || !Array.isArray(uiWorkflow.nodes)) {
+                const msg = t("该工作流不含画布数据，无法在 ComfyUI 中打开");
+                statusMessage = msg;
+                statusIsError = true;
+                notify("warn", msg);
+                return;
+            }
+
+            if (typeof app.loadGraphData !== "function") {
+                throw new Error("loadGraphData unavailable");
+            }
+            await app.loadGraphData(uiWorkflow, true, true, pkg.name || item.name);
+            if (app.graph) {
+                writeNodeOverride(app.graph, null, {
+                    workflowId: pkg.id || item.id,
+                    name: pkg.name || item.name,
+                });
+            }
+            const okMsg = t("已在 ComfyUI 中打开：{name}", { name: pkg.name || item.name });
+            statusMessage = okMsg;
+            statusIsError = false;
+            notify("success", okMsg);
+            if (customizeOpen) await refreshDraft();
+        } catch {
+            if (disposed) return;
+            const errMsg = t("打开工作流失败");
+            statusMessage = errMsg;
+            statusIsError = true;
+            notify("error", errMsg);
+        } finally {
+            if (!disposed) {
+                busyWorkflowId = null;
+                render();
+            }
+        }
+    };
+
+    const deleteWorkflow = async (item) => {
+        if (busyWorkflowId || disposed) return;
+        busyWorkflowId = item.id;
+        confirmDeleteId = null;
+        render();
+        try {
+            const response = await api.fetchApi(`/henjicc/ps/workflows/${encodeURIComponent(item.id)}`, {
+                method: "DELETE",
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            if (disposed) return;
+
+            workflows = workflows.filter(w => w.id !== item.id);
+            if (currentWorkflowId() === item.id && app?.graph) {
+                writeNodeOverride(app.graph, null, { workflowId: "" });
+            }
+            const okMsg = t("已删除：{name}", { name: item.name });
+            statusMessage = okMsg;
+            statusIsError = false;
+            notify("info", okMsg);
+        } catch {
+            if (disposed) return;
+            const errMsg = t("删除失败");
+            statusMessage = errMsg;
+            statusIsError = true;
+            notify("error", errMsg);
+        } finally {
+            if (!disposed) {
+                busyWorkflowId = null;
+                render();
+            }
+        }
+    };
+
+    const buildSummaryPills = (pkg) => {
+        const pills = el("div", "ps-pills");
+        const addPill = (text, accent = false) => {
+            pills.append(el("span", accent ? "ps-pill ps-pill-accent" : "ps-pill", text));
+        };
+        const { inputs, outputs } = pkg.binding;
+        if (inputs.prompt) addPill(t("提示词"), true);
+        if (inputs.negativePrompt) addPill(t("反向提示词"));
+        if (inputs.sourceImage) addPill(t("源图"), true);
+        if (inputs.mask) addPill(t("遮罩"), true);
+        if (inputs.referenceImages?.length) {
+            addPill(t("参考图 ×{n}", { n: inputs.referenceImages.length }));
+        }
+        if (inputs.layers?.length) {
+            addPill(t("图层 ×{n}", { n: inputs.layers.length }), true);
+        }
+        if (inputs.size) addPill(t("尺寸"));
+        if (outputs.length) {
+            addPill(t("输出 ×{n}", { n: outputs.length }), true);
+            const uniqueRoles = [...new Set(outputs.map(o => o.role))];
+            for (const role of uniqueRoles) {
+                addPill(t(OUTPUT_ROLE_LABELS[role] ?? role));
+            }
+        }
+        return pills;
+    };
+
+    const buildCustomizeSection = () => {
+        const section = el("div", "ps-section");
+        const toggleBtn = el("button", "ps-collapse-toggle");
+        toggleBtn.type = "button";
+        toggleBtn.setAttribute("aria-expanded", String(customizeOpen));
+        toggleBtn.append(
+            el("span", "", t("微调当前发布配置")),
+            createSvgIcon("chevron", "ps-chevron"),
+        );
+        toggleBtn.addEventListener("click", () => {
+            customizeOpen = !customizeOpen;
+            render();
+            if (customizeOpen) void refreshDraft();
+        });
+        section.append(toggleBtn);
+
+        if (!customizeOpen) return section;
+
+        const body = el("div", "ps-customize-body");
+        if (!draftSnapshot) {
+            body.append(el("p", "ps-empty", t("正在加载…")));
+            section.append(body);
+            return section;
+        }
+        if (draftSnapshot.empty) {
+            body.append(el("p", "ps-empty", t("未检测到可同步节点")));
+            section.append(body);
+            return section;
+        }
+
+        const { pkg, overrides, paramItems } = draftSnapshot;
+
+        // Display name
+        const nameField = el("label", "ps-field");
+        nameField.append(el("span", "ps-field-label", t("工作流名称")));
+        const nameInput = document.createElement("input");
+        nameInput.type = "text";
+        nameInput.maxLength = 120;
+        nameInput.value = overrides.name ?? pkg.name;
+        nameInput.addEventListener("change", () => {
+            mutateGraphOverrides(app, null, { name: nameInput.value.trim() });
+            void refreshDraft();
+        });
+        nameField.append(nameInput);
+        body.append(nameField);
+
+        // Category select
+        const catField = el("label", "ps-field");
+        catField.append(el("span", "ps-field-label", t("分类")));
+        const catSelect = document.createElement("select");
+        const autoOpt = document.createElement("option");
+        autoOpt.value = "";
+        autoOpt.textContent = `${t("自动识别")} (${t(CATEGORY_LABELS[pkg.category] ?? pkg.category)})`;
+        catSelect.append(autoOpt);
+        for (const cat of WORKFLOW_CATEGORIES) {
+            const opt = document.createElement("option");
+            opt.value = cat;
+            opt.textContent = t(CATEGORY_LABELS[cat] ?? cat);
+            catSelect.append(opt);
+        }
+        catSelect.value = overrides.category ?? "";
+        catSelect.addEventListener("change", () => {
+            mutateGraphOverrides(app, null, { category: catSelect.value || null });
+            void refreshDraft();
+        });
+        catField.append(catSelect);
+        body.append(catField);
+
+        // Detected inputs / outputs summary pills
+        const summaryBlock = el("div", "ps-field");
+        summaryBlock.append(el("span", "ps-field-label", t("已识别输入与输出")));
+        summaryBlock.append(buildSummaryPills(pkg));
+        body.append(summaryBlock);
+
+        // Crop-Stitch toggle
+        const cropRow = el("label", "ps-checkbox-row");
+        const cropCheckbox = document.createElement("input");
+        cropCheckbox.type = "checkbox";
+        cropCheckbox.checked = Boolean(pkg.binding.cropStitch?.enabled);
+        cropCheckbox.addEventListener("change", () => {
+            mutateGraphOverrides(app, null, {
+                cropStitch: {
+                    enabled: cropCheckbox.checked,
+                    contextPaddingRatio: pkg.binding.cropStitch?.contextPaddingRatio ?? 0.35,
+                    minPaddingPx: pkg.binding.cropStitch?.minPaddingPx ?? 64,
+                },
+            });
+            void refreshDraft();
+        });
+        cropRow.append(cropCheckbox, el("span", "", t("局部重绘裁切回贴")));
+        body.append(cropRow);
+
+        // Exposed parameters toggles
+        const paramsBlock = el("div", "ps-field");
+        paramsBlock.append(el("span", "ps-field-label", t("暴露给 PS 的参数")));
+        if (paramItems.length === 0) {
+            paramsBlock.append(el("p", "ps-empty", t("暂无暴露参数")));
+        } else {
+            const paramList = el("div", "ps-param-list");
+            for (const { param, exposed } of paramItems) {
+                const row = el("div", "ps-param-item");
+                const labelEl = document.createElement("label");
+                const cb = document.createElement("input");
+                cb.type = "checkbox";
+                cb.checked = exposed;
+                cb.addEventListener("change", () => {
+                    mutateGraphOverrides(app, param.nodeId, {
+                        field: param.field,
+                        expose: cb.checked ? true : false,
+                    });
+                    void refreshDraft();
+                });
+                labelEl.append(cb, el("span", "", param.label));
+                row.append(labelEl, el("span", "ps-param-meta", `#${param.nodeId}`));
+                paramList.append(row);
+            }
+            paramsBlock.append(paramList);
+        }
+        body.append(paramsBlock);
+
+        section.append(body);
+        return section;
+    };
+
+    const buildWorkflowListSection = () => {
+        const section = el("div", "ps-section");
+        const header = el("div", "ps-section-header");
+        header.append(el("h4", "ps-section-title", t("已同步到 PS 的工作流")));
+        section.append(header);
+
+        if (listError) {
+            const err = el("p", "ps-status", listError);
+            err.dataset.state = "error";
+            section.append(err);
+        }
+
+        if (loadingList && workflows.length === 0) {
+            section.append(el("p", "ps-empty", t("正在加载…")));
+            return section;
+        }
+
+        if (!loadingList && workflows.length === 0 && !listError) {
+            section.append(el("p", "ps-empty", t("暂无已同步的工作流")));
+            return section;
+        }
+
+        const list = el("div", "ps-workflow-list");
+        const activeId = currentWorkflowId();
+
+        for (const item of workflows) {
+            const card = el("article", "ps-workflow-card");
+            const isActive = Boolean(activeId && item.id === activeId);
+            card.dataset.active = String(isActive);
+
+            const top = el("div", "ps-card-top");
+            top.append(el("div", "ps-card-name", item.name));
+
+            const badges = el("div", "ps-card-badges");
+            if (isActive) {
+                badges.append(el("span", "ps-pill ps-pill-accent", t("当前")));
+            }
+            badges.append(el("span", "ps-pill", t(CATEGORY_LABELS[item.category] ?? item.category)));
+            badges.append(el("span", "ps-pill", `v${item.revision ?? 1}`));
+            top.append(badges);
+            card.append(top);
+
+            const actions = el("div", "ps-card-actions");
+            const isBusy = busyWorkflowId === item.id;
+
+            const openBtn = el("button", "ps-card-open");
+            openBtn.type = "button";
+            openBtn.disabled = isBusy;
+            openBtn.append(createSvgIcon("open"), el("span", "", t("在 ComfyUI 中打开编辑")));
+            openBtn.addEventListener("click", () => {
+                void openWorkflowInComfy(item);
+            });
+            actions.append(openBtn);
+
+            if (confirmDeleteId === item.id) {
+                const confirmBtn = el("button", "ps-danger-btn", t("确认删除"));
+                confirmBtn.type = "button";
+                confirmBtn.disabled = isBusy;
+                confirmBtn.addEventListener("click", () => {
+                    void deleteWorkflow(item);
+                });
+                const cancelBtn = el("button", "", t("取消"));
+                cancelBtn.type = "button";
+                cancelBtn.disabled = isBusy;
+                cancelBtn.addEventListener("click", () => {
+                    confirmDeleteId = null;
+                    render();
+                });
+                actions.append(confirmBtn, cancelBtn);
+            } else {
+                const delBtn = el("button", "ps-danger-btn");
+                delBtn.type = "button";
+                delBtn.disabled = isBusy;
+                delBtn.setAttribute("aria-label", `${t("删除")} ${item.name}`);
+                delBtn.append(createSvgIcon("trash"), el("span", "", t("删除")));
+                delBtn.addEventListener("click", () => {
+                    confirmDeleteId = item.id;
+                    render();
+                });
+                actions.append(delBtn);
+            }
+
+            card.append(actions);
+            list.append(card);
+        }
+
+        section.append(list);
+        return section;
+    };
+
+    const render = () => {
+        if (disposed) return;
+
+        // Preserve focus inside text input if user is actively typing name
+        const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+        const preserveNameFocus = activeEl instanceof HTMLInputElement && root.contains(activeEl) && activeEl.type === "text";
+        const selectionStart = preserveNameFocus ? activeEl.selectionStart : null;
+        const selectionEnd = preserveNameFocus ? activeEl.selectionEnd : null;
+
+        const fragment = document.createDocumentFragment();
+
+        // Header
+        const header = el("header", "ps-header");
+        const title = el("h3", "ps-title");
+        title.append(createSvgIcon("layers"), el("span", "", t("痕迹 AI · PS 桥接")));
+        const refreshBtn = el("button", "ps-icon-btn");
+        refreshBtn.type = "button";
+        refreshBtn.disabled = loadingList;
+        refreshBtn.setAttribute("aria-label", t("刷新"));
+        refreshBtn.title = t("刷新");
+        refreshBtn.append(createSvgIcon("refresh"));
+        refreshBtn.addEventListener("click", () => {
+            void refreshWorkflows();
+            if (customizeOpen) void refreshDraft();
+        });
+        header.append(title, refreshBtn);
+        fragment.append(header);
+
+        // Primary 1-Click Sync Button
+        const syncBtn = el("button", "ps-sync-btn");
+        syncBtn.type = "button";
+        syncBtn.disabled = syncing;
+        syncBtn.append(
+            createSvgIcon("upload"),
+            el("span", "", syncing ? t("正在同步…") : t("一键同步当前工作流到 PS")),
+        );
+        syncBtn.addEventListener("click", () => {
+            void onSync?.();
+        });
+        fragment.append(syncBtn);
+
+        if (statusMessage) {
+            const status = el("p", "ps-status", statusMessage);
+            if (statusIsError) status.dataset.state = "error";
+            fragment.append(status);
+        }
+
+        fragment.append(buildCustomizeSection());
+        fragment.append(buildWorkflowListSection());
+
+        root.replaceChildren(fragment);
+
+        if (preserveNameFocus) {
+            const nextInput = root.querySelector('input[type="text"]');
+            if (nextInput) {
+                nextInput.focus();
+                if (selectionStart !== null && selectionEnd !== null) {
+                    nextInput.setSelectionRange(selectionStart, selectionEnd);
+                }
+            }
+        }
+    };
+
+    const onLocaleChange = () => render();
+    app?.ui?.settings?.addEventListener?.("Comfy.Locale.change", onLocaleChange);
+
+    render();
+    void refreshWorkflows();
+
+    return {
+        render,
+        refreshWorkflows,
+        refreshDraft,
+        setSyncing(next) {
+            syncing = Boolean(next);
+            render();
+        },
+        setStatus(message, isError = false) {
+            statusMessage = message ? String(message) : "";
+            statusIsError = Boolean(isError);
+            render();
+        },
+        dispose() {
+            disposed = true;
+            app?.ui?.settings?.removeEventListener?.("Comfy.Locale.change", onLocaleChange);
+            root.remove();
+        },
+    };
+}

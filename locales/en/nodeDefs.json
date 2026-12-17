@@ -21,6 +21,12 @@
       },
       "4": {
         "name": "Preset size"
+      },
+      "5": {
+        "name": "Primary image"
+      },
+      "6": {
+        "name": "Primary mask"
       }
     }
   },
@@ -319,5 +325,77 @@
   },
   "HenjiccOmniPrompt": {
     "display_name": "Qwen2.5-Omni Multimodal Prompt Assistant"
+  },
+  "HenjiccLayerInput": {
+    "display_name": "PS Layer Input",
+    "inputs": {
+      "role_name": {
+        "name": "Role name"
+      },
+      "image": {
+        "name": "Image"
+      },
+      "required": {
+        "name": "Required"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Image"
+      },
+      "1": {
+        "name": "Mask"
+      },
+      "2": {
+        "name": "Has image"
+      }
+    }
+  },
+  "HenjiccOutput": {
+    "display_name": "PS Output",
+    "inputs": {
+      "images": {
+        "name": "Images"
+      },
+      "mask": {
+        "name": "Mask"
+      },
+      "layer_name": {
+        "name": "Layer name"
+      },
+      "output_mode": {
+        "name": "Output mode"
+      },
+      "output_mode_post_process": {
+        "name": "Post-process"
+      },
+      "output_mode_blend_mode": {
+        "name": "Blend mode"
+      },
+      "output_mode_opacity": {
+        "name": "Opacity"
+      },
+      "output_mode_invert_mask": {
+        "name": "Invert mask"
+      },
+      "output_mode_save_to_disk": {
+        "name": "Save to disk"
+      },
+      "post_process": {
+        "name": "Post-process"
+      },
+      "blend_mode": {
+        "name": "Blend mode"
+      },
+      "opacity": {
+        "name": "Opacity"
+      },
+      "invert_mask": {
+        "name": "Invert mask"
+      },
+      "save_to_disk": {
+        "name": "Save to disk"
+      }
+    }
   }
 }

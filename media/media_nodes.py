@@ -6,7 +6,8 @@ import torch
 from comfy_api.latest import io
 
 from ..image.image_collection import fail, convert_collection, resize_references
-from .media import (EMPTY_MEDIA, compile_prompt, load_audio, load_images, load_video,
+from .media import (EMPTY_MEDIA, compile_prompt, load_audio, load_images,
+                    load_primary_image_and_mask, load_video,
                     media_fingerprint, media_kind, parse_media, resolve_media)
 
 Media = io.Custom("HENJICC_MEDIA")
@@ -20,7 +21,9 @@ class HenjiccSuperLoader(io.ComfyNode):
                          inputs=[io.String.Input("media", default=EMPTY_MEDIA, multiline=True, dynamic_prompts=False, socketless=True)],
                          outputs=[Media.Output("media"), io.String.Output("prompt"),
                                   io.Boolean.Output("has_images"), io.Boolean.Output("first_last"),
-                                  io.Custom("HENJICC_PRESET").Output("preset", display_name="Preset size")])
+                                  io.Custom("HENJICC_PRESET").Output("preset", display_name="Preset size"),
+                                  io.Image.Output("primary_image", display_name="Primary image"),
+                                  io.Mask.Output("primary_mask", display_name="Primary mask")])
 
     @classmethod
     def fingerprint_inputs(cls, media):
@@ -33,16 +36,19 @@ class HenjiccSuperLoader(io.ComfyNode):
 
     @classmethod
     def execute(cls, media):
+        root = folder_paths.get_input_directory()
         state = parse_media(media, prompt=getattr(cls.hidden, "prompt", None), node_id=getattr(cls.hidden, "unique_id", None))
         for item in state["items"]:
-            path = resolve_media(folder_paths.get_input_directory(), item["path"])
+            path = resolve_media(root, item["path"])
             if media_kind(item["path"]) == "video" and item.get("soundtrack"):
                 with av.open(str(path)) as container:
                     if not container.streams.audio:
                         fail("该视频没有原声音轨，请关闭使用原声", "Video has no soundtrack; turn off Use soundtrack")
+        primary_image, primary_mask = load_primary_image_and_mask(root, state)
         return io.NodeOutput(state, compile_prompt(state), any(media_kind(i["path"]) == "image" for i in state["items"]),
                              state["profile"] == "minimax_frames",
-                             state.get("preset") or {"width": None, "height": None})
+                             state.get("preset") or {"width": None, "height": None},
+                             primary_image, primary_mask)
 
 
 class HenjiccQwenReferenceList(io.ComfyNode):

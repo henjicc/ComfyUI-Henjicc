@@ -21,6 +21,12 @@
       },
       "4": {
         "name": "预设尺寸"
+      },
+      "5": {
+        "name": "主图像"
+      },
+      "6": {
+        "name": "主遮罩"
       }
     }
   },
@@ -342,6 +348,78 @@
       },
       "2": {
         "name": "素材"
+      }
+    }
+  },
+  "HenjiccLayerInput": {
+    "display_name": "PS 图层输入",
+    "inputs": {
+      "role_name": {
+        "name": "图层角色名"
+      },
+      "image": {
+        "name": "图像"
+      },
+      "required": {
+        "name": "必需输入"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "图像"
+      },
+      "1": {
+        "name": "遮罩"
+      },
+      "2": {
+        "name": "含有图像"
+      }
+    }
+  },
+  "HenjiccOutput": {
+    "display_name": "PS 输出",
+    "inputs": {
+      "images": {
+        "name": "图像"
+      },
+      "mask": {
+        "name": "遮罩"
+      },
+      "layer_name": {
+        "name": "图层名称"
+      },
+      "output_mode": {
+        "name": "输出模式"
+      },
+      "output_mode_post_process": {
+        "name": "后处理"
+      },
+      "output_mode_blend_mode": {
+        "name": "混合模式"
+      },
+      "output_mode_opacity": {
+        "name": "不透明度"
+      },
+      "output_mode_invert_mask": {
+        "name": "反转遮罩"
+      },
+      "output_mode_save_to_disk": {
+        "name": "保存到输出目录"
+      },
+      "post_process": {
+        "name": "后处理"
+      },
+      "blend_mode": {
+        "name": "混合模式"
+      },
+      "opacity": {
+        "name": "不透明度"
+      },
+      "invert_mask": {
+        "name": "反转遮罩"
+      },
+      "save_to_disk": {
+        "name": "保存到输出目录"
       }
     }
   }

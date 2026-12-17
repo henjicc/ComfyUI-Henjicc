@@ -16,7 +16,8 @@ template_state: ready
 
 | 入口 | 职责 |
 |---|---|
-| `__init__.py` | `comfy_entrypoint`、十个节点注册、资源路由及提交回调 |
+| `__init__.py` | `comfy_entrypoint`、十二个节点注册、资源路由、PS 桥接路由及提交回调 |
+| `ps_bridge/` | Henji Bridge v1 协议契约、`HenjiccLayerInput`/`HenjiccOutput` V3 节点、`/henjicc/ps/*` 安全鉴权/Blob 去重缓存/工作流包仓库/Preflight 体检路由 |
 | `library/image_library.py`、`library/audio_waveform.py` | input/output/temp 资源访问、评分标签及有界音频波形缓存 |
 | `media/media.py`、`media/media_nodes.py` | 素材序列化、稳定引用、路径边界、解码、模型连接识别及条件适配 |
 | `image/image_collection.py`、`image/image_nodes.py` | 有界图片读取、缩放、图片列表与十六槽分配 |
@@ -25,7 +26,7 @@ template_state: ready
 | `audio/music.py`、`audio/music_nodes.py` | 标准 AUDIO 的人声与伴奏混音 |
 | `text/omni.py`、`text/omni_nodes.py` | 本地 Qwen2.5-Omni 联合素材理解 |
 | `text/visual_prompt.py`、`text/visual_prompt_nodes.py` | Qwen3-VL 原图/视频拼图理解及提示词优化 |
-| `web/`、`locales/` | 本包节点及已授权原生 LoadImage 增强的界面与中英文翻译 |
+| `web/`、`locales/` | 本包节点、已授权原生 LoadImage 增强及 PS 桥接 Nodes 2.0 扩展（`web/ps-bridge.js`、`web/ps/`）的界面与中英文翻译 |
 | `tests/` | 节点计算、边界、请求安全及前端交互回归 |
 
 节点与配套处理逻辑按 `image/`、`media/`、`video/`、`audio/`、`text/` 分类，共享资源服务位于 `library/`。根目录仅保留 Python 注册入口；分类包的 `__init__.py` 保持轻量，由根入口显式导入，不扫描注册或保留旧平铺模块作为兼容壳。
@@ -35,7 +36,8 @@ template_state: ready
 - 原生 LoadImage 只增强前端选图，不覆盖后端。资源库复用宿主配置的 input/output/temp，评分标签按来源隔离；输出与临时素材选用时有界复制到 input，删除仅作用于 input 且必须确认。
 - `HENJICC_MEDIA` 保存稳定素材 ID、引用和可选预设；删除素材不重定向引用，替换保留身份。视频原声显式开启，引用编号随实际类型和顺序编译；用户提示词本身不翻译。
 - 模型 profile 以实际执行连接派生。前端通过宿主 `graphToPrompt` 解析虚拟路由，后端以 hidden prompt 为权威；HTTP 提交回调仅更新执行输入中的连接缓存标记，不改保存的 UI 工作流。
-- 超级输入按需显示输出，后端输出顺序固定。提交回调将 `_output_names` 转为固定编号；没有映射的旧 API 图保持原编号，未解析映射拒绝执行。直接嵌入执行器需调用 `prepare_media_prompt` 或提供固定编号 API 图。
+- 超级输入按需显示输出，后端输出顺序固定（索引 0–4 保持兼容，尾部追加索引 5 `primary_image` 与索引 6 `primary_mask`，可选支持 `mask_path` 与 `invert_mask`）。提交回调将 `_output_names` 转为固定编号；没有映射的旧 API 图保持原编号，未解析映射拒绝执行。直接嵌入执行器需调用 `prepare_media_prompt` 或提供固定编号 API 图。
+- PS 桥接协议节点（`HenjiccLayerInput`、`HenjiccOutput`）脱离 Photoshop 均可独立运行预览；`/henjicc/ps/*` 路由对本机/局域网兼容 UXP 请求头并拦截跨站 CSRF，非局域网访问强制校验环境变量 `HENJICC_PS_TOKEN` Bearer 凭据。
 - `HenjiccQwenReferenceList` 保留内部 ID，实际为通用参考图处理，输出标准 IMAGE 列表并保留 RGBA、独立尺寸和顺序。千问的十图限制不扩散到通用素材；分配器提供十六个独立槽以连接 Fibo 等原生编码器。超级输入识别 Fibo 2.0 后编译 `<image_N>` 引用，不套用千问编号。
 - 尺寸预设只管理提示词与可选尺寸，不干预模型、种子或采样参数。画板预览与执行共用 Python 规则；参考图预算独立于输出画布。未知变换不能用源图尺寸伪装执行结果。
 - H3 素材和输出节点保持原生 24 fps、17k+5 模型网格及同步裁音画。参考图、源视频和音频支持范围以 schema 与执行校验为准，不将某个工作流的配方写成节点默认行为。

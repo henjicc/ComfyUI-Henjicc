@@ -7,9 +7,11 @@ from pathlib import Path
 
 import av
 import numpy as np
+from PIL import Image, ImageOps, UnidentifiedImageError
 import torch
+import torch.nn.functional as F
 
-from ..image.image_collection import fail, load_collection
+from ..image.image_collection import check_pixels, fail, load_collection
 from ..library.image_library import EXTENSIONS, ImageLibrary
 from ..image.generation_presets import number
 
@@ -20,7 +22,20 @@ PROFILES = {"general", "qwen", "fibo2", "minimax_reference", "minimax_frames"}
 EMPTY_MEDIA = '{"version":1,"profile":"general","items":[],"prompt":[]}'
 MAX_FILE_BYTES = 512 * 1024 * 1024
 MAX_VIDEO_PIXELS = 192 * 1024 * 1024
-SUPER_OUTPUT_NAMES = ("media", "prompt", "has_images", "first_last", "preset")
+SUPER_OUTPUT_NAMES = (
+    "media",
+    "prompt",
+    "has_images",
+    "first_last",
+    "preset",
+    "primary_image",
+    "primary_mask",
+)
+_SUPER_OUTPUT_ALIASES = {
+    "Preset size": "preset",
+    "Primary image": "primary_image",
+    "Primary mask": "primary_mask",
+}
 
 
 def media_kind(path):
@@ -93,12 +108,15 @@ def normalize_media_outputs(prompt):
         if not isinstance(state, dict) or "_output_names" not in state:
             continue
         names = state["_output_names"]
-        if (not isinstance(names, list) or not 2 <= len(names) <= len(SUPER_OUTPUT_NAMES)
-                or names[:2] != ["media", "prompt"]
-                or any(not isinstance(name, str) or name not in SUPER_OUTPUT_NAMES for name in names)
-                or len(set(names)) != len(names)):
+        if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
             fail("超级输入输出映射无效，请刷新页面后重新提交", "Invalid Super Input output mapping; refresh and resubmit")
-        sources[str(node_id)] = (inputs, state, [SUPER_OUTPUT_NAMES.index(name) for name in names])
+        canonical = [_SUPER_OUTPUT_ALIASES.get(name, name) for name in names]
+        if (not 2 <= len(canonical) <= len(SUPER_OUTPUT_NAMES)
+                or canonical[:2] != ["media", "prompt"]
+                or any(name not in SUPER_OUTPUT_NAMES for name in canonical)
+                or len(set(canonical)) != len(canonical)):
+            fail("超级输入输出映射无效，请刷新页面后重新提交", "Invalid Super Input output mapping; refresh and resubmit")
+        sources[str(node_id)] = (inputs, state, [SUPER_OUTPUT_NAMES.index(name) for name in canonical])
     rewrites = []
     for node in prompt.values():
         inputs = node.get("inputs", {}) if isinstance(node, dict) else {}
@@ -181,6 +199,14 @@ def parse_media(value, *, prompt=None, node_id=None):
         if preset.get("width") is not None or preset.get("height") is not None:
             number(preset.get("width"), "preset.width", 8, 8192, True)
             number(preset.get("height"), "preset.height", 8, 8192, True)
+    mask_path = state.get("mask_path")
+    if mask_path is not None:
+        if not isinstance(mask_path, str) or len(mask_path) > 2048:
+            fail("遮罩路径无效", "Invalid mask path")
+        if mask_path != "" and Path(mask_path).suffix.lower() not in EXTENSIONS:
+            fail("遮罩必须使用受支持的图片格式", "Mask must use a supported image format")
+    if type(state.get("invert_mask", False)) is not bool:
+        fail("反转遮罩参数必须为布尔值", "invert_mask must be a boolean")
     counts = {"image": 0, "video": 0, "audio": 0}
     for item in state["items"]:
         if (not isinstance(item, dict) or not isinstance(item.get("id"), str) or not 1 <= len(item["id"]) <= 100
@@ -209,9 +235,9 @@ def parse_media(value, *, prompt=None, node_id=None):
     return state
 
 
-def resolve_media(root, path):
+def resolve_media(root, path, *, extensions=MEDIA_EXTENSIONS):
     try:
-        resolved = ImageLibrary(root, Path(root) / ".unused.sqlite").resolve(path, extensions=MEDIA_EXTENSIONS)
+        resolved = ImageLibrary(root, Path(root) / ".unused.sqlite").resolve(path, extensions=extensions)
         size = resolved.stat().st_size
     except (OSError, ValueError):
         fail(f"素材不存在或无法读取：{path}", f"Media missing or unreadable: {path}")
@@ -260,7 +286,14 @@ def media_fingerprint(root, value, *, prompt=None, node_id=None):
     digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode())
     try:
         for item in state["items"]:
+            digest.update(b"\0item\0")
             with resolve_media(root, item["path"]).open("rb") as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(chunk)
+        mask_path = state.get("mask_path")
+        if mask_path:
+            digest.update(b"\0mask\0")
+            with resolve_media(root, mask_path, extensions=EXTENSIONS).open("rb") as source:
                 for chunk in iter(lambda: source.read(1024 * 1024), b""):
                     digest.update(chunk)
     except (ValueError, OSError):
@@ -273,6 +306,55 @@ def load_images(root, state):
     if not items:
         return []
     return list(load_collection(root, json.dumps({"version": 1, "items": items, "current": items[0]["id"]}))[0])
+
+
+def load_mask_image(root, mask_path):
+    """Decode a relative mask image safely into [1, H, W] float32 in 0..1 (white=1.0=edit, black=0.0=keep)."""
+    path = resolve_media(root, mask_path, extensions=EXTENSIONS)
+    try:
+        with Image.open(path) as source:
+            if getattr(source, "n_frames", 1) != 1:
+                fail(f"不支持动画或多页遮罩：{mask_path}", f"Animated or multipage mask is unsupported: {mask_path}")
+            check_pixels(source.width * source.height)
+            oriented = ImageOps.exif_transpose(source)
+            if oriented.mode == "I;16":
+                arr = np.asarray(oriented, dtype=np.float32) / 65535.0
+            else:
+                arr = np.asarray(oriented.convert("L"), dtype=np.float32) / 255.0
+            return torch.from_numpy(arr.copy()).clamp(0.0, 1.0).unsqueeze(0)
+    except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
+        fail(f"无法解码遮罩图片：{mask_path}", f"Cannot decode mask image: {mask_path}")
+
+
+def load_primary_image_and_mask(root, state):
+    """Load the first image [1, H, W, 3] and primary mask [1, H, W] for HenjiccSuperLoader."""
+    first_image_item = next((i for i in state["items"] if media_kind(i["path"]) == "image"), None)
+    if first_image_item is not None:
+        first_loaded = load_images(root, {"items": [first_image_item]})[0]
+        primary_image = first_loaded.image
+        default_mask = first_loaded.mask
+    else:
+        primary_image = torch.zeros((1, 64, 64, 3), dtype=torch.float32)
+        default_mask = torch.zeros((1, 64, 64), dtype=torch.float32)
+
+    mask_path = state.get("mask_path")
+    if mask_path:
+        primary_mask = load_mask_image(root, mask_path)
+        target_h, target_w = primary_image.shape[1], primary_image.shape[2]
+        if primary_mask.shape[1:] != (target_h, target_w):
+            primary_mask = F.interpolate(
+                primary_mask.unsqueeze(1),
+                size=(target_h, target_w),
+                mode="bilinear",
+                align_corners=False,
+            )[:, 0].clamp(0.0, 1.0)
+    else:
+        primary_mask = default_mask
+
+    if state.get("invert_mask", False):
+        primary_mask = (1.0 - primary_mask).clamp(0.0, 1.0)
+
+    return primary_image, primary_mask
 
 
 def load_audio(path, duration=15):

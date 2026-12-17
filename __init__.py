@@ -11,6 +11,7 @@ from .image.preset_nodes import HenjiccResolutionBoard, register_preset_routes
 from .audio.music_nodes import HenjiccAudioMix
 from .text.omni_nodes import HenjiccOmniPrompt
 from .text.visual_prompt_nodes import HenjiccVisualPrompt
+from .ps_bridge import HenjiccLayerInput, HenjiccOutput, register_ps_bridge_routes
 
 WEB_DIRECTORY = "./web"
 
@@ -19,6 +20,7 @@ class HenjiccExtension(ComfyExtension):
     async def on_load(self):
         register_routes()
         register_preset_routes()
+        register_ps_bridge_routes()
         from server import PromptServer
         PromptServer.instance.add_on_prompt_handler(prepare_media_prompt)
 
@@ -26,7 +28,8 @@ class HenjiccExtension(ComfyExtension):
         return [HenjiccImageListToSlots, HenjiccSuperLoader, HenjiccQwenReferenceList,
                 HenjiccMiniMaxMedia, HenjiccH3RoleInputs, HenjiccH3VideoOutput,
                 HenjiccAudioMix, HenjiccResolutionBoard,
-                HenjiccOmniPrompt, HenjiccVisualPrompt]
+                HenjiccOmniPrompt, HenjiccVisualPrompt,
+                HenjiccLayerInput, HenjiccOutput]
 
 
 async def comfy_entrypoint():

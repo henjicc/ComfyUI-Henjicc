@@ -1,0 +1,588 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+import {
+    GRAPH_EXTRA_KEY,
+    PROTOCOL_VERSION,
+    WORKFLOW_ID_RE,
+    analyzeComfyPrompt,
+    canonicalContentHash,
+    getNodeOutputRoleOverride,
+    isNodeExposedOverride,
+    isNodeLayerInputOverride,
+    isUiWorkflowJson,
+    readGraphOverrides,
+    resolveExecutionNodeId,
+    walkUiGraph,
+    writeNodeOverride,
+} from "../web/ps/graph-analyzer.js";
+import { createTranslator } from "../web/ps/publisher-ui.js";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function findPythonExecutable() {
+    const candidates = [
+        process.env.COMFYUI_PYTHON,
+        "D:\\anaconda\\ComfyUI\\python.exe",
+        "python",
+        "python3",
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+        if (path.isAbsolute(candidate) && !existsSync(candidate)) continue;
+        try {
+            execFileSync(candidate, ["--version"], { stdio: "ignore" });
+            return candidate;
+        } catch {
+            // Try next candidate
+        }
+    }
+    return null;
+}
+
+function validatePackagesWithPython(packages) {
+    const python = findPythonExecutable();
+    assert.ok(python, "Python executable must be available for ps_bridge.protocol cross-validation");
+
+    const script = [
+        "import importlib.util, json, pathlib, sys",
+        "repo = pathlib.Path(sys.argv[1])",
+        "spec = importlib.util.spec_from_file_location('ps_protocol', repo / 'ps_bridge' / 'protocol.py')",
+        "mod = importlib.util.module_from_spec(spec)",
+        "spec.loader.exec_module(mod)",
+        "pkgs = json.loads(sys.stdin.read())",
+        "results = []",
+        "for pkg in pkgs:",
+        "    validated = mod.validate_workflow_package(pkg)",
+        "    py_hash = mod.canonical_content_hash(validated['prompt'], validated['binding'])",
+        "    results.append({'id': validated['id'], 'contentHash': validated['contentHash'], 'pyHash': py_hash, 'category': validated['category'], 'bindingSource': validated['bindingSource']})",
+        "print(json.dumps(results))",
+    ].join("\n");
+
+    const stdout = execFileSync(python, ["-c", script, REPO_ROOT], {
+        input: JSON.stringify(packages),
+        encoding: "utf8",
+    });
+    return JSON.parse(stdout);
+}
+
+function buildFluxT2iPrompt() {
+    return {
+        "1": {
+            class_type: "UNETLoader",
+            inputs: { unet_name: "flux1-dev.safetensors", weight_dtype: "fp8_e4m3fn" },
+        },
+        "2": {
+            class_type: "LoraLoaderModelOnly",
+            inputs: { model: ["1", 0], lora_name: "film_grain.safetensors", strength_model: 0.75 },
+        },
+        "3": {
+            class_type: "DualCLIPLoader",
+            inputs: { clip_name1: "t5xxl_fp8.safetensors", clip_name2: "clip_l.safetensors", type: "flux" },
+        },
+        "4": {
+            class_type: "PrimitiveStringMultiline",
+            inputs: { value: "a sunlit mountain cabin" },
+            _meta: { title: "Prompt" },
+        },
+        "5": {
+            class_type: "CLIPTextEncode",
+            inputs: { text: ["4", 0], clip: ["3", 0] },
+        },
+        "6": {
+            class_type: "FluxGuidance",
+            inputs: { conditioning: ["5", 0], guidance: ["15", 0] },
+        },
+        "7": {
+            class_type: "BasicGuider",
+            inputs: { model: ["2", 0], conditioning: ["6", 0] },
+        },
+        "8": {
+            class_type: "EmptySD3LatentImage",
+            inputs: { width: 1024, height: 1024, batch_size: 1 },
+        },
+        "9": {
+            class_type: "RandomNoise",
+            inputs: { noise_seed: 123456 },
+        },
+        "10": {
+            class_type: "SamplerCustomAdvanced",
+            inputs: {
+                noise: ["9", 0],
+                guider: ["7", 0],
+                sampler: ["11", 0],
+                sigmas: ["12", 0],
+                latent_image: ["8", 0],
+            },
+        },
+        "11": { class_type: "KSamplerSelect", inputs: { sampler_name: "euler" } },
+        "12": {
+            class_type: "BasicScheduler",
+            inputs: { model: ["2", 0], scheduler: "simple", steps: 20, denoise: 1.0 },
+        },
+        "13": { class_type: "VAELoader", inputs: { vae_name: "ae.safetensors" } },
+        "14": { class_type: "VAEDecode", inputs: { samples: ["10", 0], vae: ["13", 0] } },
+        "15": { class_type: "PrimitiveFloat", inputs: { value: 3.5 }, _meta: { title: "Guidance" } },
+        "16": { class_type: "PreviewImage", inputs: { images: ["14", 0] }, _meta: { title: "Debug Preview" } },
+        "17": { class_type: "SaveImage", inputs: { images: ["14", 0], filename_prefix: "flux_out" } },
+    };
+}
+
+function buildSdxlInpaintPrompt() {
+    return {
+        "1": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: "sd_xl_base_1.0.safetensors" } },
+        "2": { class_type: "CLIPTextEncode", inputs: { text: "a red fox", clip: ["1", 1] } },
+        "3": { class_type: "CLIPTextEncode", inputs: { text: "blurry, artifacts", clip: ["1", 1] } },
+        "4": { class_type: "LoadImage", inputs: { image: "canvas.png" } },
+        "5": { class_type: "GrowMask", inputs: { mask: ["4", 1], expand: 8, tapered_corners: true } },
+        "6": {
+            class_type: "VAEEncodeForInpaint",
+            inputs: { pixels: ["4", 0], vae: ["1", 2], mask: ["5", 0], grow_mask_by: 6 },
+        },
+        "7": {
+            class_type: "KSampler",
+            inputs: {
+                model: ["1", 0],
+                positive: ["2", 0],
+                negative: ["3", 0],
+                latent_image: ["6", 0],
+                seed: 42,
+                steps: 25,
+                cfg: 7.0,
+                sampler_name: "dpmpp_2m",
+                scheduler: "karras",
+                denoise: 0.8,
+            },
+        },
+        "8": { class_type: "VAEDecode", inputs: { samples: ["7", 0], vae: ["1", 2] } },
+        "9": { class_type: "SaveImage", inputs: { images: ["8", 0], filename_prefix: "inpaint" } },
+    };
+}
+
+function buildQwenContractPrompt() {
+    const compactMedia = JSON.stringify({
+        version: 1,
+        profile: "qwen",
+        items: [{ id: "src", path: "hero.png" }],
+        prompt: ["make it golden hour"],
+        mask_path: "henjicc/ps/mask.png",
+        invert_mask: false,
+        _output_names: ["media", "prompt", "preset", "primary_image", "primary_mask"],
+    });
+    return {
+        "1": {
+            class_type: "HenjiccSuperLoader",
+            inputs: { media: compactMedia },
+        },
+        "2": {
+            class_type: "HenjiccResolutionBoard",
+            inputs: {
+                mode: "preset",
+                profile: "qwen21",
+                width: 1024,
+                height: 1024,
+                megapixels: 4.2,
+                fit: true,
+                preset: ["1", 2],
+                alignment: "16",
+            },
+        },
+        "2b": {
+            class_type: "HenjiccQwenReferenceList",
+            inputs: { media: ["1", 0], reference_megapixels: 1.0, alignment: "32" },
+        },
+        "3": {
+            class_type: "TextEncodeQwenImageEditPlus",
+            inputs: { prompt: ["1", 1], image1: ["1", 3], images: ["2b", 0] },
+        },
+        "4": {
+            class_type: "KSampler",
+            inputs: { positive: ["3", 0], seed: 99, denoise: 0.95 },
+        },
+        "5": {
+            class_type: "HenjiccOutput",
+            inputs: {
+                images: ["4", 0],
+                mask: ["1", 4],
+                layer_name: "Qwen Edit Result",
+                output_mode: "edit_result",
+                "output_mode.post_process": "align_and_blend",
+                "output_mode.blend_mode": "softLight",
+                "output_mode.opacity": 85,
+                "output_mode.save_to_disk": false,
+            },
+        },
+    };
+}
+
+function buildUpscalePrompt() {
+    return {
+        "1": { class_type: "LoadImage", inputs: { image: "in.png" } },
+        "2": { class_type: "UpscaleModelLoader", inputs: { model_name: "4x-UltraSharp.pth" } },
+        "3": { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["2", 0], image: ["1", 0] } },
+        "4": { class_type: "SaveImage", inputs: { images: ["3", 0], filename_prefix: "upscaled" } },
+    };
+}
+
+function buildRmbgPrompt() {
+    return {
+        "1": { class_type: "LoadImage", inputs: { image: "portrait.png" } },
+        "2": { class_type: "RMBG", inputs: { image: ["1", 0], model: "RMBG-2.0" } },
+        "3": { class_type: "SaveImage", inputs: { images: ["2", 0], filename_prefix: "cutout" } },
+        "4": { class_type: "MaskPreview", inputs: { mask: ["2", 1] } },
+    };
+}
+
+function buildLayerInputPrompt() {
+    return {
+        "1": { class_type: "HenjiccLayerInput", inputs: { image: "", role_name: "Foreground", required: true } },
+        "2": { class_type: "HenjiccLayerInput", inputs: { image: "", role_name: "Background", required: false } },
+        "3": { class_type: "LoadImage", inputs: { image: "style.png" } },
+        "4": { class_type: "IPAdapterApply", inputs: { image: ["3", 0] } },
+        "5": { class_type: "KSampler", inputs: { seed: 7, steps: 20, cfg: 6.5, denoise: 0.65 } },
+        "6": { class_type: "SaveImage", inputs: { images: ["5", 0], filename_prefix: "comp" } },
+    };
+}
+
+test("rejects ComfyUI UI workflow JSON format passed as prompt", () => {
+    const uiWorkflow = {
+        last_node_id: 5,
+        last_link_id: 3,
+        nodes: [{ id: 1, type: "KSampler" }],
+        links: [[1, 1, 0, 2, 0, "LATENT"]],
+    };
+    assert.equal(isUiWorkflowJson(uiWorkflow), true);
+    assert.throws(() => analyzeComfyPrompt(uiWorkflow), /API format/i);
+});
+
+test("analyzes vanilla Flux T2I workflow (multipleOf 16, Primitive*, LoRA, debug PreviewImage exclusion)", () => {
+    const pkg = analyzeComfyPrompt(buildFluxT2iPrompt(), { name: "Flux Dev T2I" });
+
+    assert.equal(pkg.schemaVersion, PROTOCOL_VERSION);
+    assert.match(pkg.id, WORKFLOW_ID_RE);
+    assert.equal(pkg.category, "generate");
+    assert.equal(pkg.bindingSource, "auto");
+    assert.deepEqual(pkg.binding.inputs.prompt, { nodeId: "4", field: "value", kind: "text" });
+    assert.deepEqual(pkg.binding.inputs.size, {
+        widthTarget: { nodeId: "8", field: "width" },
+        heightTarget: { nodeId: "8", field: "height" },
+        multipleOf: 16,
+    });
+    assert.deepEqual(pkg.binding.inputs.seeds, [{ nodeId: "9", field: "noise_seed", mode: "randomize" }]);
+    assert.deepEqual(pkg.binding.outputs, [{ nodeId: "17", role: "generated_layer", postProcess: "auto" }]);
+    assert.equal(pkg.binding.cropStitch.enabled, false);
+
+    const paramIds = pkg.binding.params.map(p => p.id);
+    assert.ok(paramIds.includes("node_12_denoise"));
+    assert.ok(paramIds.includes("node_2_lora_name"));
+    assert.ok(paramIds.includes("node_2_strength_model"));
+    assert.ok(paramIds.includes("node_15_value"));
+    assert.ok(!paramIds.includes("node_4_value"));
+    assert.equal(pkg.binding.params.find(p => p.id === "node_12_denoise").placement, "advanced");
+    assert.deepEqual(pkg.binding.params.find(p => p.id === "node_2_lora_name").dynamicEnum, {
+        classType: "LoraLoaderModelOnly",
+        inputName: "lora_name",
+    });
+
+    assert.ok(pkg.requirements.nodeClasses.includes("FluxGuidance"));
+    assert.deepEqual(pkg.requirements.modelRefs, [
+        { classType: "DualCLIPLoader", field: "clip_name1", value: "t5xxl_fp8.safetensors" },
+        { classType: "DualCLIPLoader", field: "clip_name2", value: "clip_l.safetensors" },
+        { classType: "LoraLoaderModelOnly", field: "lora_name", value: "film_grain.safetensors" },
+        { classType: "UNETLoader", field: "unet_name", value: "flux1-dev.safetensors" },
+        { classType: "VAELoader", field: "vae_name", value: "ae.safetensors" },
+    ]);
+    assert.equal(pkg.contentHash, canonicalContentHash(pkg.prompt, pkg.binding));
+});
+
+test("analyzes vanilla SDXL Inpaint workflow (positive/negative, alpha mask, primary denoise, cropStitch 0.35)", () => {
+    const pkg = analyzeComfyPrompt(buildSdxlInpaintPrompt(), { name: "SDXL Inpaint" });
+
+    assert.equal(pkg.category, "edit");
+    assert.deepEqual(pkg.binding.inputs.prompt, { nodeId: "2", field: "text", kind: "text" });
+    assert.deepEqual(pkg.binding.inputs.negativePrompt, { nodeId: "3", field: "text" });
+    assert.deepEqual(pkg.binding.inputs.sourceImage, { nodeId: "4", field: "image", kind: "load_image" });
+    assert.deepEqual(pkg.binding.inputs.mask, { nodeId: "4", field: "image", kind: "load_image_alpha" });
+    assert.deepEqual(pkg.binding.inputs.seeds, [{ nodeId: "7", field: "seed", mode: "randomize" }]);
+    assert.deepEqual(pkg.binding.outputs, [{ nodeId: "9", role: "edit_result", postProcess: "auto" }]);
+    assert.deepEqual(pkg.binding.cropStitch, {
+        enabled: true,
+        contextPaddingRatio: 0.35,
+        minPaddingPx: 64,
+    });
+
+    const denoise = pkg.binding.params.find(p => p.field === "denoise");
+    assert.deepEqual(denoise, {
+        id: "node_7_denoise",
+        nodeId: "7",
+        field: "denoise",
+        label: "Denoise",
+        placement: "primary",
+        type: "slider",
+        defaultValue: 0.8,
+        min: 0,
+        max: 1,
+        step: 0.05,
+    });
+});
+
+test("analyzes Qwen Edit contract workflow (HenjiccSuperLoader compact slots + HenjiccResolutionBoard + HenjiccOutput V3 DynamicCombo)", () => {
+    const pkg = analyzeComfyPrompt(buildQwenContractPrompt(), { name: "Qwen Edit Contract" });
+
+    assert.equal(pkg.bindingSource, "contract_nodes");
+    assert.equal(pkg.category, "edit");
+    assert.deepEqual(pkg.binding.inputs.prompt, { nodeId: "1", field: "media", kind: "super_loader" });
+    assert.deepEqual(pkg.binding.inputs.sourceImage, { nodeId: "1", field: "media", kind: "super_loader" });
+    assert.deepEqual(pkg.binding.inputs.mask, { nodeId: "1", field: "media", kind: "super_loader" });
+    assert.deepEqual(pkg.binding.inputs.referenceImages, [
+        { nodeId: "1", field: "media", kind: "super_loader", maxCount: 10 },
+    ]);
+    assert.deepEqual(pkg.binding.inputs.size, {
+        superLoaderNodeId: "1",
+        resolutionBoardNodeId: "2",
+        widthTarget: { nodeId: "2", field: "width" },
+        heightTarget: { nodeId: "2", field: "height" },
+        multipleOf: 16,
+        megapixels: 4.2,
+    });
+    assert.deepEqual(pkg.binding.outputs, [
+        {
+            nodeId: "5",
+            role: "edit_result",
+            layerName: "Qwen Edit Result",
+            blendMode: "softLight",
+            opacity: 85,
+            postProcess: "align_and_blend",
+        },
+    ]);
+    assert.equal(pkg.binding.cropStitch.enabled, true);
+
+    // Prompt-only HenjiccSuperLoader (only slot 1 prompt + slot 4 preset connected) infers generate without sourceImage
+    const t2iContract = analyzeComfyPrompt({
+        "1": {
+            class_type: "HenjiccSuperLoader",
+            inputs: { media: JSON.stringify({ version: 1, profile: "general", items: [], prompt: ["sky"] }) },
+        },
+        "2": { class_type: "CLIPTextEncode", inputs: { text: ["1", 1] } },
+        "3": { class_type: "HenjiccResolutionBoard", inputs: { width: 1024, height: 1024, alignment: "16", preset: ["1", 4] } },
+        "4": { class_type: "KSampler", inputs: { positive: ["2", 0], seed: 1, denoise: 1 } },
+        "5": { class_type: "HenjiccOutput", inputs: { images: ["4", 0], output_mode: "generated_layer" } },
+    }, { name: "Contract T2I" });
+    assert.equal(t2iContract.category, "generate");
+    assert.deepEqual(t2iContract.binding.inputs.prompt, { nodeId: "1", field: "media", kind: "super_loader" });
+    assert.equal(t2iContract.binding.inputs.sourceImage, undefined);
+    assert.equal(t2iContract.binding.inputs.referenceImages, undefined);
+});
+
+test("analyzes upscale-only and RMBG mask/cutout workflows", () => {
+    const upscale = analyzeComfyPrompt(buildUpscalePrompt(), { name: "4x UltraSharp" });
+    assert.equal(upscale.category, "upscale");
+    assert.equal(upscale.binding.inputs.prompt, undefined);
+    assert.deepEqual(upscale.binding.inputs.sourceImage, { nodeId: "1", field: "image", kind: "load_image" });
+    assert.deepEqual(upscale.binding.outputs, [
+        { nodeId: "4", role: "generated_layer", postProcess: "pixel_exact" },
+    ]);
+    assert.equal(upscale.binding.cropStitch.enabled, false);
+
+    const rmbg = analyzeComfyPrompt(buildRmbgPrompt(), { name: "RMBG Cutout" });
+    assert.deepEqual(rmbg.binding.inputs.sourceImage, { nodeId: "1", field: "image", kind: "load_image" });
+    assert.deepEqual(rmbg.binding.outputs, [
+        { nodeId: "3", role: "rgba_cutout", postProcess: "pixel_exact" },
+        { nodeId: "4", role: "ps_mask", postProcess: "pixel_exact" },
+    ]);
+});
+
+test("extracts HenjiccLayerInput nodes and applies extra.henjicc_ps overrides cleanly without mutating node titles", () => {
+    const uiGraph = {
+        nodes: [
+            { id: 3, type: "LoadImage", title: "Lighting Ref" },
+            { id: 5, type: "KSampler", title: "Main Sampler" },
+            { id: 6, type: "SaveImage", title: "Final Output" },
+        ],
+        links: [],
+        extra: { existingKey: "kept" },
+    };
+
+    writeNodeOverride(uiGraph, null, {
+        workflowId: "wf_relight_main",
+        name: "Multi Layer Relight",
+        category: "edit",
+    });
+    writeNodeOverride(uiGraph, 5, { field: "cfg", expose: true, label: "CFG Scale", placement: "primary" });
+    writeNodeOverride(uiGraph, 5, { field: "denoise", expose: false });
+    writeNodeOverride(uiGraph, 6, {
+        outputRole: { role: "layer_stack", layerName: "Relit Composite", blendMode: "screen", opacity: 90 },
+    });
+    writeNodeOverride(uiGraph, 3, { layerInput: { label: "Lighting Layer", required: true } });
+
+    // Original node titles and unrelated extra keys remain untouched.
+    assert.equal(uiGraph.nodes[0].title, "Lighting Ref");
+    assert.equal(uiGraph.nodes[1].title, "Main Sampler");
+    assert.equal(uiGraph.extra.existingKey, "kept");
+    assert.equal(uiGraph.extra[GRAPH_EXTRA_KEY].version, 1);
+
+    const overrides = readGraphOverrides(uiGraph);
+    assert.equal(overrides.workflowId, "wf_relight_main");
+    assert.equal(getNodeOutputRoleOverride(overrides, "6"), "layer_stack");
+    assert.equal(isNodeLayerInputOverride(overrides, "3"), true);
+    assert.equal(isNodeExposedOverride(overrides, "5"), true);
+
+    const pkg = analyzeComfyPrompt(buildLayerInputPrompt(), {
+        uiWorkflow: uiGraph,
+        objectInfo: {
+            KSampler: {
+                input: {
+                    required: {
+                        cfg: ["FLOAT", { min: 1, max: 20, step: 0.5 }],
+                    },
+                },
+            },
+        },
+    });
+
+    assert.equal(pkg.id, "wf_relight_main");
+    assert.equal(pkg.name, "Multi Layer Relight");
+    assert.equal(pkg.bindingSource, "custom");
+    assert.deepEqual(pkg.binding.inputs.layers, [
+        { id: "foreground", nodeId: "1", field: "image", label: "Foreground", required: true },
+        { id: "background", nodeId: "2", field: "image", label: "Background", required: false },
+        { id: "lighting_layer", nodeId: "3", field: "image", label: "Lighting Layer", required: true },
+    ]);
+    assert.equal(pkg.binding.inputs.referenceImages, undefined);
+    assert.equal(pkg.binding.params.find(p => p.field === "denoise"), undefined);
+    assert.deepEqual(pkg.binding.params.find(p => p.field === "cfg"), {
+        id: "node_5_cfg",
+        nodeId: "5",
+        field: "cfg",
+        label: "CFG Scale",
+        placement: "primary",
+        type: "slider",
+        defaultValue: 6.5,
+        min: 1,
+        max: 20,
+        step: 0.5,
+    });
+    assert.deepEqual(pkg.binding.outputs, [
+        {
+            nodeId: "6",
+            role: "layer_stack",
+            layerName: "Relit Composite",
+            blendMode: "screen",
+            opacity: 90,
+        },
+    ]);
+
+    // Whole-node Selection Toolbox showNodes/hideNodes strings also work seamlessly
+    const wholeGraph = { extra: {} };
+    writeNodeOverride(wholeGraph, "5", { expose: true });
+    const shownPkg = analyzeComfyPrompt(buildLayerInputPrompt(), { uiWorkflow: wholeGraph });
+    const exposedFields = shownPkg.binding.params.filter(p => p.nodeId === "5").map(p => p.field);
+    assert.ok(exposedFields.includes("steps"));
+    assert.ok(exposedFields.includes("cfg"));
+    assert.ok(exposedFields.includes("denoise"));
+    assert.ok(!exposedFields.includes("seed"));
+
+    writeNodeOverride(wholeGraph, "5", { expose: false });
+    const hiddenPkg = analyzeComfyPrompt(buildLayerInputPrompt(), { uiWorkflow: wholeGraph });
+    assert.equal(hiddenPkg.binding.params.filter(p => p.nodeId === "5").length, 0);
+});
+
+test("walkUiGraph traverses live nested subgraphs, serialized definitions.subgraphs, and resists cycles", () => {
+    const innerLeaf = { id: 9, type: "KSampler" };
+    const midSub = { nodes: [innerLeaf] };
+    const outerSubNode = { id: 4, type: "sub_mid", subgraph: midSub };
+    const outerSub = { nodes: [outerSubNode] };
+    const rootGraph = {
+        nodes: [
+            { id: 1, type: "LoadImage" },
+            { id: 2, type: "sub_outer", subgraph: outerSub },
+        ],
+    };
+
+    const visited = [];
+    walkUiGraph(rootGraph, (node, ctx) => {
+        visited.push({ id: node.id, type: node.type, depth: ctx.depth, executionId: ctx.executionId });
+    });
+
+    assert.deepEqual(visited, [
+        { id: 1, type: "LoadImage", depth: 0, executionId: "1" },
+        { id: 2, type: "sub_outer", depth: 0, executionId: "2" },
+        { id: 4, type: "sub_mid", depth: 1, executionId: "2:4" },
+        { id: 9, type: "KSampler", depth: 2, executionId: "2:4:9" },
+    ]);
+    assert.equal(resolveExecutionNodeId(innerLeaf, rootGraph), "2:4:9");
+
+    // Serialized definitions.subgraphs (ComfyUI 2026 Subgraph format)
+    const serialized = {
+        nodes: [{ id: 10, type: "uuid-sub-1" }],
+        definitions: {
+            subgraphs: [
+                { id: "uuid-sub-1", nodes: [{ id: 3, type: "SaveImage" }] },
+            ],
+        },
+    };
+    const serializedIds = [];
+    walkUiGraph(serialized, (_node, ctx) => serializedIds.push(ctx.executionId));
+    assert.deepEqual(serializedIds, ["10", "10:3"]);
+
+    // Cycle protection
+    const cyclic = { nodes: [] };
+    cyclic.nodes.push({ id: 1, type: "self", subgraph: cyclic });
+    const cycleCount = [];
+    walkUiGraph(cyclic, (_node, ctx) => cycleCount.push(ctx.executionId));
+    assert.deepEqual(cycleCount, ["1"]);
+});
+
+test("all generated HenjiWorkflowPackages pass Python ps_bridge.protocol.validate_workflow_package", () => {
+    const packages = [
+        analyzeComfyPrompt(buildFluxT2iPrompt(), { name: "Flux Dev T2I" }),
+        analyzeComfyPrompt(buildSdxlInpaintPrompt(), { name: "SDXL Inpaint" }),
+        analyzeComfyPrompt(buildQwenContractPrompt(), { name: "Qwen Edit Contract" }),
+        analyzeComfyPrompt(buildUpscalePrompt(), { name: "4x UltraSharp" }),
+        analyzeComfyPrompt(buildRmbgPrompt(), { name: "RMBG Cutout" }),
+        analyzeComfyPrompt(buildLayerInputPrompt(), {
+            name: "Multi Layer Relight",
+            overrides: {
+                workflowId: "wf_custom_relight",
+                showNodes: ["5"],
+                outputRoles: { "6": { role: "ps_mask", postProcess: "pixel_exact" } },
+                layerInputs: { "3": { label: "Style Layer", required: false } },
+            },
+        }),
+    ];
+
+    const validated = validatePackagesWithPython(packages);
+    assert.equal(validated.length, packages.length);
+    for (let i = 0; i < packages.length; i += 1) {
+        assert.equal(validated[i].id, packages[i].id);
+        assert.equal(validated[i].contentHash, packages[i].contentHash);
+        assert.equal(validated[i].pyHash, packages[i].contentHash);
+        assert.equal(validated[i].category, packages[i].category);
+        assert.equal(validated[i].bindingSource, packages[i].bindingSource);
+    }
+});
+
+test("bilingual translator and extension files adhere to security and ComfyUI Nodes 2.0 standards", async () => {
+    const zh = createTranslator("zh-CN");
+    const en = createTranslator("en-US");
+    assert.equal(zh("一键同步当前工作流到 PS"), "一键同步当前工作流到 PS");
+    assert.equal(en("一键同步当前工作流到 PS"), "Sync Current Workflow to PS");
+    assert.equal(en("已同步到 PS：{name} (v{revision})", { name: "Flux", revision: 2 }), "Synced to PS: Flux (v2)");
+
+    const bridgeSrc = await readFile(path.join(REPO_ROOT, "web", "ps-bridge.js"), "utf8");
+    const uiSrc = await readFile(path.join(REPO_ROOT, "web", "ps", "publisher-ui.js"), "utf8");
+    const analyzerSrc = await readFile(path.join(REPO_ROOT, "web", "ps", "graph-analyzer.js"), "utf8");
+
+    for (const [name, src] of [["ps-bridge.js", bridgeSrc], ["publisher-ui.js", uiSrc], ["graph-analyzer.js", analyzerSrc]]) {
+        assert.ok(!/\beval\s*\(/.test(src), `${name} must not use eval`);
+        assert.ok(!/\bnew\s+Function\b/.test(src), `${name} must not use new Function`);
+        assert.ok(!/\.innerHTML\b/.test(src), `${name} must not assign innerHTML`);
+    }
+    assert.ok(bridgeSrc.includes('icon-[lucide--layers]'));
+    assert.ok(bridgeSrc.includes("registerSidebarTab"));
+    assert.ok(bridgeSrc.includes("getSelectionToolboxCommands"));
+});

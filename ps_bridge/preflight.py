@@ -1,0 +1,252 @@
+"""Preflight validator for Henji Bridge workflow nodes and model references."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Any
+
+
+def _extract_combo_options_from_v1_inputs(input_types: Any) -> dict[str, list[str]]:
+    """Extract combo option lists from V1 INPUT_TYPES() or object_info['input']."""
+    if not isinstance(input_types, Mapping):
+        return {}
+    combo_map: dict[str, list[str]] = {}
+    for section_name in ("required", "optional"):
+        section = input_types.get(section_name)
+        if not isinstance(section, Mapping):
+            continue
+        for field_name, spec in section.items():
+            if not isinstance(field_name, str):
+                continue
+            if not isinstance(spec, (list, tuple)) or len(spec) == 0:
+                continue
+            first = spec[0]
+            if isinstance(first, (list, tuple)):
+                combo_map[field_name] = [opt for opt in first if isinstance(opt, str)]
+                continue
+            if len(spec) >= 2 and isinstance(spec[1], Mapping):
+                raw_opts = spec[1].get("options")
+                if isinstance(raw_opts, (list, tuple)):
+                    combo_map[field_name] = [opt for opt in raw_opts if isinstance(opt, str)]
+    return combo_map
+
+
+def _extract_combo_options_from_v3_schema(schema: Any) -> dict[str, list[str]]:
+    """Extract combo option lists from a V3 io.Schema returned by define_schema()."""
+    if schema is None:
+        return {}
+    inputs = getattr(schema, "inputs", None)
+    if inputs is None and isinstance(schema, Mapping):
+        inputs = schema.get("inputs")
+    if not isinstance(inputs, (list, tuple)):
+        return {}
+
+    combo_map: dict[str, list[str]] = {}
+    for inp in inputs:
+        if isinstance(inp, Mapping):
+            field_id = inp.get("id")
+            raw_opts = inp.get("options")
+        else:
+            field_id = getattr(inp, "id", None)
+            raw_opts = getattr(inp, "options", None)
+            if raw_opts is None and callable(getattr(inp, "as_dict", None)):
+                try:
+                    inp_dict = inp.as_dict()
+                    if isinstance(inp_dict, Mapping):
+                        raw_opts = inp_dict.get("options")
+                except Exception:
+                    raw_opts = None
+
+        if not isinstance(field_id, str) or not field_id:
+            continue
+        if isinstance(raw_opts, (list, tuple)):
+            combo_map[field_id] = [opt for opt in raw_opts if isinstance(opt, str)]
+    return combo_map
+
+
+def _extract_combo_options_for_node(
+    class_type: str,
+    *,
+    object_info_provider: Callable[[str], Any] | Mapping[str, Any] | None,
+    node_mappings: Mapping[str, Any],
+) -> dict[str, list[str]] | None:
+    """Return mapping of field -> combo options for a node class, or None if class unknown."""
+    if object_info_provider is not None:
+        info = (
+            object_info_provider(class_type)
+            if callable(object_info_provider)
+            else object_info_provider.get(class_type)
+        )
+        if isinstance(info, Mapping):
+            input_block = info.get("input", info)
+            return _extract_combo_options_from_v1_inputs(input_block)
+
+    if class_type not in node_mappings:
+        return None
+
+    obj_class = node_mappings[class_type]
+    if isinstance(obj_class, Mapping):
+        return _extract_combo_options_from_v1_inputs(obj_class.get("input", obj_class))
+
+    # V3 io.ComfyNode: inspect define_schema() first.
+    define_schema = getattr(obj_class, "define_schema", None)
+    if callable(define_schema):
+        try:
+            schema = define_schema()
+            return _extract_combo_options_from_v3_schema(schema)
+        except NotImplementedError:
+            pass
+
+    # V3 fallback via GET_NODE_INFO_V1().
+    get_node_info = getattr(obj_class, "GET_NODE_INFO_V1", None)
+    if callable(get_node_info):
+        info = get_node_info()
+        if isinstance(info, Mapping):
+            return _extract_combo_options_from_v1_inputs(info.get("input", info))
+
+    # Legacy V1 node class: INPUT_TYPES().
+    input_types_fn = getattr(obj_class, "INPUT_TYPES", None)
+    if callable(input_types_fn):
+        return _extract_combo_options_from_v1_inputs(input_types_fn())
+
+    return {}
+
+
+def _normalize_sep(path_value: str) -> str:
+    return path_value.replace("\\", "/")
+
+
+def _basename(path_value: str) -> str:
+    return _normalize_sep(path_value).rsplit("/", 1)[-1]
+
+
+def _resolve_model_option(value: str, options: list[str]) -> tuple[bool, str | None]:
+    """Return (matched, remapped_option_or_none)."""
+    if value in options:
+        return True, None
+
+    norm_requested = _normalize_sep(value)
+    sep_matches = [opt for opt in options if _normalize_sep(opt) == norm_requested]
+    if sep_matches:
+        return True, sep_matches[0]
+
+    req_base = _basename(value)
+    base_matches = [opt for opt in options if _basename(opt) == req_base]
+    if len(base_matches) == 1:
+        return True, base_matches[0]
+
+    return False, None
+
+
+def run_preflight(
+    requirements: Mapping[str, Any] | None,
+    *,
+    object_info_provider: Callable[[str], Any] | Mapping[str, Any] | None = None,
+    node_mappings: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate workflow node classes and model references against installed ComfyUI nodes."""
+    if requirements is None:
+        requirements = {}
+    if not isinstance(requirements, Mapping):
+        raise ValueError("requirements 必须是对象")
+
+    node_classes = requirements.get("nodeClasses", [])
+    model_refs = requirements.get("modelRefs", [])
+    if not isinstance(node_classes, list) or not all(isinstance(c, str) for c in node_classes):
+        raise ValueError("requirements.nodeClasses 必须是字符串数组")
+    if not isinstance(model_refs, list):
+        raise ValueError("requirements.modelRefs 必须是数组")
+
+    if node_mappings is None:
+        if isinstance(object_info_provider, Mapping):
+            resolved_mappings: Mapping[str, Any] = object_info_provider
+        else:
+            import nodes
+
+            resolved_mappings = nodes.NODE_CLASS_MAPPINGS
+    else:
+        resolved_mappings = node_mappings
+
+    missing_nodes: list[str] = []
+    seen_missing_nodes: set[str] = set()
+
+    def _is_known_node(cls_name: str) -> bool:
+        if cls_name in resolved_mappings:
+            return True
+        if object_info_provider is not None:
+            info = (
+                object_info_provider(cls_name)
+                if callable(object_info_provider)
+                else object_info_provider.get(cls_name)
+            )
+            if isinstance(info, Mapping):
+                return True
+        return False
+
+    for cls_name in node_classes:
+        if not cls_name:
+            continue
+        if not _is_known_node(cls_name) and cls_name not in seen_missing_nodes:
+            seen_missing_nodes.add(cls_name)
+            missing_nodes.append(cls_name)
+
+    combo_cache: dict[str, dict[str, list[str]] | None] = {}
+    missing_models: list[dict[str, Any]] = []
+    seen_missing_models: set[tuple[str, str, str]] = set()
+    path_remaps: dict[str, str] = {}
+
+    for ref in model_refs:
+        if not isinstance(ref, Mapping):
+            raise ValueError("requirements.modelRefs 条目必须是对象")
+        class_type = ref.get("classType")
+        field = ref.get("field")
+        value = ref.get("value")
+        if not isinstance(class_type, str) or not class_type:
+            raise ValueError("modelRefs 条目缺少 classType")
+        if not isinstance(field, str) or not field:
+            raise ValueError("modelRefs 条目缺少 field")
+        if not isinstance(value, str) or not value:
+            continue
+
+        if class_type not in combo_cache:
+            combo_cache[class_type] = _extract_combo_options_for_node(
+                class_type,
+                object_info_provider=object_info_provider,
+                node_mappings=resolved_mappings,
+            )
+
+        combo_map = combo_cache[class_type]
+        if combo_map is None:
+            if class_type not in seen_missing_nodes:
+                seen_missing_nodes.add(class_type)
+                missing_nodes.append(class_type)
+            continue
+
+        if field not in combo_map:
+            # Non-combo field (e.g. free-form STRING); cannot validate against a fixed option list.
+            continue
+
+        options = combo_map[field]
+        matched, remapped = _resolve_model_option(value, options)
+        if matched:
+            if remapped is not None:
+                path_remaps[value] = remapped
+        else:
+            missing_key = (class_type, field, value)
+            if missing_key not in seen_missing_models:
+                seen_missing_models.add(missing_key)
+                missing_models.append(
+                    {
+                        "classType": class_type,
+                        "field": field,
+                        "requested": value,
+                        "normalizedMatch": None,
+                    }
+                )
+
+    return {
+        "ok": (not missing_nodes) and (not missing_models),
+        "missingNodes": missing_nodes,
+        "missingModels": missing_models,
+        "pathRemaps": path_remaps,
+    }

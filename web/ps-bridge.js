@@ -1,0 +1,473 @@
+/**
+ * Top-level ComfyUI Nodes 2.0 extension entrypoint for Henji Bridge (PS <-> ComfyUI).
+ * ComfyUI auto-loads top-level `web/*.js` files; uses official extension APIs only.
+ */
+
+import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
+import {
+    analyzeComfyPrompt,
+    getNodeOutputRoleOverride,
+    isLayerInputCandidateClass,
+    isNodeExposedOverride,
+    isNodeLayerInputOverride,
+    isOutputNodeClass,
+    readGraphOverrides,
+    resolveExecutionNodeId,
+    writeNodeOverride,
+} from "./ps/graph-analyzer.js";
+import { createPsBridgePanel, createTranslator } from "./ps/publisher-ui.js";
+
+const STYLE_ID = "henjicc-ps-bridge-style";
+const SIDEBAR_TAB_ID = "henjicc-ps-bridge";
+
+const CMD_SYNC = "Henjicc.PS.SyncCurrentWorkflow";
+const CMD_TOGGLE_EXPOSE = "Henjicc.PS.ToggleExposeNode";
+const CMD_MARK_MASK = "Henjicc.PS.MarkMaskOutput";
+const CMD_MARK_RGBA = "Henjicc.PS.MarkRgbaOutput";
+const CMD_MARK_LAYER = "Henjicc.PS.MarkLayerInput";
+
+const DEFAULT_AUTO_EXPOSED_CLASSES = new Set([
+    "KSampler",
+    "KSamplerAdvanced",
+    "BasicScheduler",
+    "UltimateSDUpscale",
+    "UltimateSDUpscaleNoUpscale",
+    "FaceDetailer",
+    "DetailerForEach",
+    "LoraLoader",
+    "LoraLoaderModelOnly",
+    "PrimitiveString",
+    "PrimitiveStringMultiline",
+    "PrimitiveInt",
+    "PrimitiveFloat",
+    "PrimitiveBoolean",
+    "PrimitiveNode",
+    "INTConstant",
+    "FloatConstant",
+    "BooleanConstant",
+    "StringLiteral",
+]);
+
+if (typeof document !== "undefined" && !document.getElementById(STYLE_ID)) {
+    const link = document.createElement("link");
+    link.id = STYLE_ID;
+    link.rel = "stylesheet";
+    link.href = new URL("./ps/ps-bridge.css", import.meta.url).href;
+    document.head.append(link);
+}
+
+let activePanel = null;
+let lastToolboxNode = null;
+let isSyncing = false;
+const objectInfoCache = new Map();
+
+function getLocale() {
+    return (
+        app?.ui?.settings?.getSettingValue?.("Comfy.Locale") ??
+        (typeof document !== "undefined" ? document.documentElement?.lang : "") ??
+        "en"
+    );
+}
+
+function t(message, values) {
+    return createTranslator(getLocale())(message, values);
+}
+
+function showToast(severity, summary, detail = "") {
+    const toast = app?.extensionManager?.toast;
+    if (typeof toast?.add === "function") {
+        toast.add({
+            severity,
+            summary,
+            detail,
+            life: severity === "error" ? 5000 : 3200,
+        });
+    }
+}
+
+function isGraphNode(item) {
+    if (!item || typeof item !== "object") return false;
+    if (item.id === undefined || item.id === null) return false;
+    if (item.isGroup || item.constructor?.name === "LGraphGroup") return false;
+    return typeof item.comfyClass === "string" || typeof item.type === "string";
+}
+
+function getNodeClass(node) {
+    return node?.comfyClass || node?.type || "";
+}
+
+function isNodeOutputCandidate(node) {
+    const cls = getNodeClass(node);
+    if (isOutputNodeClass(cls)) return true;
+    return Boolean(node?.constructor?.nodeData?.output_node);
+}
+
+function getSelectedNodes() {
+    const selected = Object.values(app?.canvas?.selected_nodes ?? {}).filter(isGraphNode);
+    if (selected.length > 0) return selected;
+    if (isGraphNode(lastToolboxNode)) return [lastToolboxNode];
+    return [];
+}
+
+function getPrimarySelectedNode() {
+    const nodes = getSelectedNodes();
+    return nodes.length > 0 ? nodes[0] : null;
+}
+
+function getNodeExecId(node) {
+    const rootGraph = node?.graph?.rootGraph ?? app?.graph;
+    return resolveExecutionNodeId(node, rootGraph);
+}
+
+function isNodeAutoExposed(node) {
+    return DEFAULT_AUTO_EXPOSED_CLASSES.has(getNodeClass(node));
+}
+
+function isNodeCurrentlyExposed(node) {
+    const rootGraph = app?.graph;
+    if (!node || !rootGraph) return false;
+    const overrides = readGraphOverrides(rootGraph);
+    const id = getNodeExecId(node);
+    const explicit = isNodeExposedOverride(overrides, id);
+    if (explicit !== null) return explicit;
+    return isNodeAutoExposed(node);
+}
+
+function mutateRootOverrides(nodeId, patch) {
+    const graph = app?.graph;
+    if (!graph) return null;
+    app.canvas?.emitBeforeChange?.();
+    graph.beforeChange?.();
+    let updated = null;
+    try {
+        updated = writeNodeOverride(graph, nodeId, patch);
+    } finally {
+        graph.afterChange?.();
+        app.canvas?.emitAfterChange?.();
+    }
+    graph.setDirtyCanvas?.(true, true);
+    activePanel?.refreshDraft?.();
+    return updated;
+}
+
+function readActiveWorkflowName() {
+    const raw =
+        app?.extensionManager?.workflow?.activeWorkflow?.filename ??
+        app?.extensionManager?.workflow?.activeWorkflow?.key ??
+        "";
+    if (typeof raw !== "string" || !raw.trim()) return "";
+    return raw.trim().replace(/\.json$/i, "");
+}
+
+async function fetchRelevantObjectInfo(prompt, overrides) {
+    const classesToFetch = new Set();
+    const showNodeIds = new Set(
+        (overrides?.showNodes ?? []).map(entry =>
+            typeof entry === "string" || typeof entry === "number" ? String(entry) : String(entry?.nodeId ?? ""),
+        ),
+    );
+
+    for (const [nodeId, node] of Object.entries(prompt)) {
+        const cls = node?.class_type;
+        if (!cls) continue;
+        if (cls === "LoraLoader" || cls === "LoraLoaderModelOnly" || showNodeIds.has(nodeId)) {
+            classesToFetch.add(cls);
+        }
+        // For Primitive* nodes, fetch the target node's class_type for accurate min/max/combo spec.
+        if (/^Primitive|Constant$|Literal$/i.test(cls)) {
+            for (const other of Object.values(prompt)) {
+                if (!other?.inputs) continue;
+                const linksToPrimitive = Object.values(other.inputs).some(
+                    val => Array.isArray(val) && val.length === 2 && String(val[0]) === nodeId,
+                );
+                if (linksToPrimitive && other.class_type) {
+                    classesToFetch.add(other.class_type);
+                }
+            }
+        }
+    }
+
+    const result = {};
+    const pending = [];
+
+    for (const cls of classesToFetch) {
+        if (objectInfoCache.has(cls)) {
+            const cached = objectInfoCache.get(cls);
+            if (cached) result[cls] = cached;
+            continue;
+        }
+        pending.push(
+            api.fetchApi(`/object_info/${encodeURIComponent(cls)}`, { method: "GET" })
+                .then(resp => (resp.ok ? resp.json() : null))
+                .then(data => {
+                    const def = data && typeof data === "object" ? (data[cls] ?? null) : null;
+                    objectInfoCache.set(cls, def);
+                    if (def) result[cls] = def;
+                })
+                .catch(() => {
+                    objectInfoCache.set(cls, null);
+                }),
+        );
+    }
+
+    if (pending.length > 0) {
+        await Promise.allSettled(pending);
+    }
+    return result;
+}
+
+async function syncCurrentWorkflow() {
+    if (isSyncing) return null;
+    const graph = app?.graph;
+    if (!graph) {
+        const msg = t("当前画布为空，无法同步");
+        showToast("warn", msg);
+        activePanel?.setStatus(msg, true);
+        return null;
+    }
+
+    isSyncing = true;
+    activePanel?.setSyncing(true);
+    activePanel?.setStatus("");
+
+    try {
+        const { output } = await app.graphToPrompt(graph);
+        if (!output || typeof output !== "object" || Object.keys(output).length === 0) {
+            const msg = t("当前画布为空，无法同步");
+            showToast("warn", msg);
+            activePanel?.setStatus(msg, true);
+            return null;
+        }
+
+        const uiWorkflow = typeof graph.serialize === "function" ? graph.serialize() : null;
+        const overrides = readGraphOverrides(uiWorkflow ?? graph);
+        const objectInfo = await fetchRelevantObjectInfo(output, overrides);
+        const fallbackName = readActiveWorkflowName() || "ComfyUI Workflow";
+
+        const pkg = analyzeComfyPrompt(output, {
+            uiWorkflow,
+            name: fallbackName,
+            objectInfo,
+        });
+
+        const response = await api.fetchApi("/henjicc/ps/workflows", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(pkg),
+        });
+
+        let responseBody = null;
+        try {
+            responseBody = await response.json();
+        } catch {
+            responseBody = null;
+        }
+
+        if (!response.ok) {
+            const detail =
+                (responseBody && typeof responseBody.error === "string" && responseBody.error) ||
+                `HTTP ${response.status}`;
+            throw new Error(detail);
+        }
+
+        const saved = responseBody ?? pkg;
+        if (saved?.id) {
+            writeNodeOverride(graph, null, { workflowId: saved.id });
+        }
+
+        const okMsg = t("已同步到 PS：{name} (v{revision})", {
+            name: saved.name ?? pkg.name,
+            revision: saved.revision ?? 1,
+        });
+        showToast("success", okMsg);
+        activePanel?.setStatus(okMsg, false);
+        await activePanel?.refreshWorkflows();
+        await activePanel?.refreshDraft();
+        return saved;
+    } catch (error) {
+        const errMsg = t("同步失败：{error}", {
+            error: error instanceof Error ? error.message : String(error),
+        });
+        showToast("error", errMsg);
+        activePanel?.setStatus(errMsg, true);
+        return null;
+    } finally {
+        isSyncing = false;
+        activePanel?.setSyncing(false);
+    }
+}
+
+function toggleExposeSelectedNodes() {
+    const nodes = getSelectedNodes();
+    if (nodes.length === 0) return;
+
+    const currentlyExposed = isNodeCurrentlyExposed(nodes[0]);
+    const targetExpose = !currentlyExposed;
+
+    for (const node of nodes) {
+        const id = getNodeExecId(node);
+        const autoExposed = isNodeAutoExposed(node);
+        if (targetExpose) {
+            mutateRootOverrides(id, { expose: autoExposed ? null : true });
+        } else {
+            mutateRootOverrides(id, { expose: autoExposed ? false : null });
+        }
+    }
+
+    showToast(
+        "info",
+        t(targetExpose ? "已设置节点在 PS 中显示参数" : "已设置节点在 PS 中隐藏参数"),
+    );
+}
+
+function toggleOutputRoleOnSelected(role, setMsg, clearMsg) {
+    const nodes = getSelectedNodes().filter(isNodeOutputCandidate);
+    if (nodes.length === 0) return;
+
+    const overrides = readGraphOverrides(app?.graph);
+    const firstId = getNodeExecId(nodes[0]);
+    const alreadySet = getNodeOutputRoleOverride(overrides, firstId) === role;
+
+    for (const node of nodes) {
+        const id = getNodeExecId(node);
+        mutateRootOverrides(id, {
+            outputRole: alreadySet ? null : { role, postProcess: "pixel_exact" },
+        });
+    }
+
+    showToast("info", t(alreadySet ? clearMsg : setMsg));
+}
+
+function toggleLayerInputOnSelected() {
+    const nodes = getSelectedNodes().filter(node => isLayerInputCandidateClass(getNodeClass(node)));
+    if (nodes.length === 0) return;
+
+    const overrides = readGraphOverrides(app?.graph);
+    const firstId = getNodeExecId(nodes[0]);
+    const alreadySet = isNodeLayerInputOverride(overrides, firstId);
+
+    for (const node of nodes) {
+        const id = getNodeExecId(node);
+        const label = (typeof node.title === "string" && node.title.trim()) || `Layer ${id}`;
+        mutateRootOverrides(id, {
+            layerInput: alreadySet ? null : { label, field: "image", required: true },
+        });
+    }
+
+    showToast("info", t(alreadySet ? "已取消 PS 图层输入" : "已设为 PS 图层输入"));
+}
+
+app.registerExtension({
+    name: "Henjicc.PhotoshopBridge",
+
+    commands: [
+        {
+            id: CMD_SYNC,
+            icon: "icon-[lucide--upload]",
+            label: () => t("同步到痕迹AI (PS)"),
+            menubarLabel: () => t("同步到痕迹AI (PS)"),
+            function: () => syncCurrentWorkflow(),
+        },
+        {
+            id: CMD_TOGGLE_EXPOSE,
+            icon: () => {
+                const node = getPrimarySelectedNode();
+                return node && isNodeCurrentlyExposed(node)
+                    ? "icon-[lucide--eye-off]"
+                    : "icon-[lucide--eye]";
+            },
+            label: () => {
+                const node = getPrimarySelectedNode();
+                return t(node && isNodeCurrentlyExposed(node) ? "在 PS 中隐藏参数" : "在 PS 中显示参数");
+            },
+            function: () => toggleExposeSelectedNodes(),
+        },
+        {
+            id: CMD_MARK_MASK,
+            icon: "icon-[lucide--scan]",
+            label: () => {
+                const node = getPrimarySelectedNode();
+                const active = node && getNodeOutputRoleOverride(readGraphOverrides(app?.graph), getNodeExecId(node)) === "ps_mask";
+                return t(active ? "取消 PS 遮罩输出" : "设为 PS 遮罩输出");
+            },
+            function: () => toggleOutputRoleOnSelected("ps_mask", "已设为 PS 遮罩输出", "已取消 PS 遮罩输出"),
+        },
+        {
+            id: CMD_MARK_RGBA,
+            icon: "icon-[lucide--grid-2x2]",
+            label: () => {
+                const node = getPrimarySelectedNode();
+                const active = node && getNodeOutputRoleOverride(readGraphOverrides(app?.graph), getNodeExecId(node)) === "rgba_cutout";
+                return t(active ? "取消 PS 透明层输出" : "设为 PS 透明层输出");
+            },
+            function: () => toggleOutputRoleOnSelected("rgba_cutout", "已设为 PS 透明层输出", "已取消 PS 透明层输出"),
+        },
+        {
+            id: CMD_MARK_LAYER,
+            icon: "icon-[lucide--layers]",
+            label: () => {
+                const node = getPrimarySelectedNode();
+                const active = node && isNodeLayerInputOverride(readGraphOverrides(app?.graph), getNodeExecId(node));
+                return t(active ? "取消 PS 图层输入" : "设为 PS 图层输入");
+            },
+            function: () => toggleLayerInputOnSelected(),
+        },
+    ],
+
+    menuCommands: [
+        {
+            path: ["Henjicc"],
+            commands: [CMD_SYNC],
+        },
+    ],
+
+    keybindings: [
+        {
+            combo: { key: "s", ctrl: true, alt: true },
+            commandId: CMD_SYNC,
+        },
+    ],
+
+    getSelectionToolboxCommands(selectedItem) {
+        if (!isGraphNode(selectedItem)) return [];
+        lastToolboxNode = selectedItem;
+        const commands = [CMD_TOGGLE_EXPOSE];
+        if (isNodeOutputCandidate(selectedItem)) {
+            commands.push(CMD_MARK_MASK, CMD_MARK_RGBA);
+        }
+        if (isLayerInputCandidateClass(getNodeClass(selectedItem))) {
+            commands.push(CMD_MARK_LAYER);
+        }
+        return commands;
+    },
+
+    setup() {
+        app?.extensionManager?.registerSidebarTab?.({
+            id: SIDEBAR_TAB_ID,
+            icon: "icon-[lucide--layers]",
+            title: t("痕迹 PS"),
+            tooltip: t("痕迹 AI · PS 桥接"),
+            type: "custom",
+            render(container) {
+                activePanel?.dispose();
+                activePanel = createPsBridgePanel({
+                    container,
+                    app,
+                    api,
+                    onSync: syncCurrentWorkflow,
+                    onNotify: showToast,
+                });
+            },
+            destroy() {
+                activePanel?.dispose();
+                activePanel = null;
+            },
+        });
+    },
+
+    afterConfigureGraph() {
+        activePanel?.render();
+        void activePanel?.refreshDraft();
+    },
+});

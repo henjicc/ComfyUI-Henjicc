@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { syncMediaOutputs, serializeMediaOutputs, restoreMediaOutputShape } from "../web/media/outputs.js";
+import { SUPER_OUTPUTS, syncMediaOutputs, serializeMediaOutputs, restoreMediaOutputShape } from "../web/media/outputs.js";
+import { translator } from "../web/picker/i18n.js";
 
-function node() {
+function node(outputNames = ["media", "prompt", "has_images", "first_last", "preset", "primary_image", "primary_mask"]) {
     return { graph: {}, properties: {}, size: [610, 530],
-        outputs: ["media", "prompt", "has_images", "first_last", "preset"].map(name => ({ name, links: [] })),
+        outputs: outputNames.map(name => ({ name, links: [] })),
         isOutputConnected(index) { return this.outputs[index].links.length > 0; },
         removeOutput(index) { assert.equal(this.outputs[index].links.length, 0); this.outputs.splice(index, 1); },
         addOutput(name, type) { this.outputs.push({ name, type, links: [] }); },
@@ -66,9 +67,58 @@ test("model, size, show-all and reconnect changes retain connections and user di
     assert.deepEqual(names(n), ["media", "prompt", "preset", "first_last"]);
     n.outputs[3].links.push(21); n.properties.henjiccShowAllPorts = true;
     syncMediaOutputs(n, {}, ["qwen"], t);
-    assert.equal(n.outputs.length, 5);
+    assert.equal(n.outputs.length, 7);
+    assert.ok(names(n).includes("primary_image"));
+    assert.ok(names(n).includes("primary_mask"));
     n.properties.henjiccShowAllPorts = false; syncMediaOutputs(n, {}, ["qwen"], t);
     assert.deepEqual(names(n), ["media", "prompt", "preset", "first_last"]);
     assert.deepEqual(n.outputs[3].links, [21]);
     assert.deepEqual(n.size, [610, 530]);
+});
+
+test("appended primary_image and primary_mask outputs keep indices 5 & 6, normalize V3 names, and retain legacy 5-output compatibility", () => {
+    assert.deepEqual(SUPER_OUTPUTS.map(entry => entry[0]), [
+        "media", "prompt", "has_images", "first_last", "preset", "primary_image", "primary_mask",
+    ]);
+    assert.equal(SUPER_OUTPUTS[5][1], "IMAGE");
+    assert.equal(SUPER_OUTPUTS[6][1], "MASK");
+
+    // Legacy 5-output node still restores cleanly
+    const legacy = node(["media", "prompt", "has_images", "first_last", "preset"]);
+    restoreMediaOutputShape(legacy, [
+        { name: "media" }, { name: "prompt" }, { name: "has_images" }, { name: "first_last" }, { name: "preset" },
+    ]);
+    assert.deepEqual(names(legacy), ["media", "prompt", "has_images", "first_last", "preset"]);
+
+    // Compact saved shape with Primary image / Primary mask restores exact IMAGE & MASK types
+    const compact = node();
+    const saved = [
+        { name: "media" }, { name: "prompt" },
+        { name: "Primary image", type: "IMAGE", links: [30] },
+        { name: "Primary mask", type: "MASK", links: [31] },
+    ];
+    restoreMediaOutputShape(compact, saved);
+    assert.deepEqual(compact.outputs, [
+        { name: "media", type: "HENJICC_MEDIA" },
+        { name: "prompt", type: "STRING" },
+        { name: "primary_image", type: "IMAGE" },
+        { name: "primary_mask", type: "MASK" },
+    ]);
+
+    // V3 display names normalize before serialization & compacting; connected primary ports stay visible
+    const fresh = node(["media", "prompt", "has_images", "first_last", "Preset size", "Primary image", "Primary mask"]);
+    fresh.outputs[5].links.push(40);
+    fresh.outputs[6].links.push(41);
+    assert.deepEqual(
+        JSON.parse(serializeMediaOutputs("{}", fresh))._output_names,
+        ["media", "prompt", "has_images", "first_last", "preset", "primary_image", "primary_mask"],
+    );
+    syncMediaOutputs(fresh, {}, ["general"], translator("en"));
+    assert.deepEqual(names(fresh), ["media", "prompt", "primary_image", "primary_mask"]);
+    assert.equal(fresh.outputs[2].label, "Primary image");
+    assert.equal(fresh.outputs[3].label, "Primary mask");
+
+    syncMediaOutputs(fresh, {}, ["general"], translator("zh"));
+    assert.equal(fresh.outputs[2].label, "主图像");
+    assert.equal(fresh.outputs[3].label, "主遮罩");
 });
