@@ -11,6 +11,7 @@ import {
     PROTOCOL_VERSION,
     WORKFLOW_ID_RE,
     analyzeComfyPrompt,
+    assessPsCompatibility,
     canonicalContentHash,
     getNodeOutputRoleOverride,
     isNodeExposedOverride,
@@ -21,7 +22,7 @@ import {
     walkUiGraph,
     writeNodeOverride,
 } from "../web/ps/graph-analyzer.js";
-import { createTranslator } from "../web/ps/publisher-ui.js";
+import { createTranslator, getCompatibilityMessageKey } from "../web/ps/publisher-ui.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -576,13 +577,92 @@ test("bilingual translator and extension files adhere to security and ComfyUI No
     const bridgeSrc = await readFile(path.join(REPO_ROOT, "web", "ps-bridge.js"), "utf8");
     const uiSrc = await readFile(path.join(REPO_ROOT, "web", "ps", "publisher-ui.js"), "utf8");
     const analyzerSrc = await readFile(path.join(REPO_ROOT, "web", "ps", "graph-analyzer.js"), "utf8");
+    const cssSrc = await readFile(path.join(REPO_ROOT, "web", "ps", "ps-bridge.css"), "utf8");
 
     for (const [name, src] of [["ps-bridge.js", bridgeSrc], ["publisher-ui.js", uiSrc], ["graph-analyzer.js", analyzerSrc]]) {
         assert.ok(!/\beval\s*\(/.test(src), `${name} must not use eval`);
         assert.ok(!/\bnew\s+Function\b/.test(src), `${name} must not use new Function`);
         assert.ok(!/\.innerHTML\b/.test(src), `${name} must not assign innerHTML`);
     }
-    assert.ok(bridgeSrc.includes('icon-[lucide--layers]'));
+    assert.ok(bridgeSrc.includes('icon: "henjicc-brand-icon"'));
+    assert.ok(cssSrc.includes(".henjicc-brand-icon"));
     assert.ok(bridgeSrc.includes("registerSidebarTab"));
     assert.ok(bridgeSrc.includes("getSelectionToolboxCommands"));
+});
+
+test("assessPsCompatibility blocks video, audio, 3D, and no-output workflows while allowing image workflows", () => {
+    // 1. Video workflow (including auxiliary PreviewImage on a reference branch)
+    const videoPrompt = {
+        "1": {
+            class_type: "HenjiccSuperLoader",
+            inputs: { media: JSON.stringify({ version: 1, profile: "minimax_reference", items: [], prompt: ["hello"] }) },
+        },
+        "2": { class_type: "PreviewImage", inputs: { images: ["1", 5] } },
+        "3": { class_type: "HenjiccH3VideoOutput", inputs: { images: ["1", 5] } },
+        "4": { class_type: "SaveVideo", inputs: { video: ["3", 0], filename_prefix: "video" } },
+    };
+    const videoCompat = assessPsCompatibility(videoPrompt);
+    assert.equal(videoCompat.compatible, false);
+    assert.equal(videoCompat.mediaKind, "video");
+    assert.equal(videoCompat.reason, "video_output");
+    assert.equal(getCompatibilityMessageKey(videoCompat), "当前工作流输出为视频，不支持同步到 Photoshop");
+
+    // 2. Animated WEBP / VHS_VideoCombine
+    const animatedCompat = assessPsCompatibility({
+        "1": { class_type: "LoadImage", inputs: { image: "a.png" } },
+        "2": { class_type: "SaveAnimatedWEBP", inputs: { images: ["1", 0] } },
+    });
+    assert.equal(animatedCompat.compatible, false);
+    assert.equal(animatedCompat.mediaKind, "video");
+
+    const vhsCompat = assessPsCompatibility({
+        "1": { class_type: "LoadImage", inputs: { image: "a.png" } },
+        "2": { class_type: "VHS_VideoCombine", inputs: { images: ["1", 0] } },
+    });
+    assert.equal(vhsCompat.compatible, false);
+    assert.equal(vhsCompat.mediaKind, "video");
+
+    // 3. Audio workflow
+    const audioCompat = assessPsCompatibility({
+        "1": { class_type: "HenjiccAudioMix", inputs: {} },
+        "2": { class_type: "SaveAudioMP3", inputs: { audio: ["1", 0] } },
+    });
+    assert.equal(audioCompat.compatible, false);
+    assert.equal(audioCompat.mediaKind, "audio");
+    assert.equal(audioCompat.reason, "audio_output");
+
+    // 4. 3D workflow
+    const meshCompat = assessPsCompatibility({
+        "1": { class_type: "SaveGLB", inputs: { mesh: ["0", 0] } },
+    });
+    assert.equal(meshCompat.compatible, false);
+    assert.equal(meshCompat.mediaKind, "3d");
+    assert.equal(meshCompat.reason, "3d_output");
+
+    // 5. Unknown third-party video node detected dynamically via objectInfo
+    const customVideoCompat = assessPsCompatibility(
+        { "1": { class_type: "VendorCustomExporter", inputs: { stream: ["0", 0] } } },
+        {
+            objectInfo: {
+                VendorCustomExporter: {
+                    output_node: true,
+                    input: { required: { stream: ["VIDEO"] } },
+                },
+            },
+        },
+    );
+    assert.equal(customVideoCompat.compatible, false);
+    assert.equal(customVideoCompat.mediaKind, "video");
+
+    // 6. Workflow with no outputs at all
+    const noOutCompat = assessPsCompatibility({
+        "1": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: "sdxl.safetensors" } },
+    });
+    assert.equal(noOutCompat.compatible, false);
+    assert.equal(noOutCompat.reason, "no_image_output");
+
+    // 7. Standard image workflows pass
+    assert.equal(assessPsCompatibility(buildFluxT2iPrompt()).compatible, true);
+    assert.equal(assessPsCompatibility(buildSdxlInpaintPrompt()).compatible, true);
+    assert.equal(assessPsCompatibility(buildQwenContractPrompt()).compatible, true);
 });

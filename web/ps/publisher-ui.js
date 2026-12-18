@@ -6,6 +6,7 @@
 import {
     WORKFLOW_CATEGORIES,
     analyzeComfyPrompt,
+    assessPsCompatibility,
     readGraphOverrides,
     writeNodeOverride,
 } from "./graph-analyzer.js";
@@ -48,6 +49,11 @@ const ENGLISH_MESSAGES = {
     "确认删除": "Confirm",
     "取消": "Cancel",
     "当前画布为空，无法同步": "Current workflow is empty",
+    "当前画布为空": "Current canvas is empty",
+    "当前工作流输出为视频，不支持同步到 Photoshop": "Current workflow outputs video and cannot be synced to Photoshop",
+    "当前工作流输出为音频，不支持同步到 Photoshop": "Current workflow outputs audio and cannot be synced to Photoshop",
+    "当前工作流输出为 3D 模型，不支持同步到 Photoshop": "Current workflow outputs 3D assets and cannot be synced to Photoshop",
+    "当前工作流未包含图片或遮罩输出，不支持同步到 Photoshop": "Current workflow has no image or mask output for Photoshop",
     "已同步到 PS：{name} (v{revision})": "Synced to PS: {name} (v{revision})",
     "同步失败：{error}": "Sync failed: {error}",
     "加载工作流列表失败": "Failed to load synced workflows",
@@ -96,6 +102,37 @@ const OUTPUT_ROLE_LABELS = {
     ps_selection: "PS 选区",
     layer_stack: "图层组",
 };
+
+const BRAND_LOGO_PATH =
+    "M0.00,159.30 L0.00,638.30 L159.30,797.60 L769.04,797.60 L691.44,720.00 L191.44,720.00 L77.60,606.16 L77.60,191.44 L191.44,77.60 L691.44,77.60 L769.04,0.00 L159.30,0.00 Z M130.00,213.14 L130.00,584.46 L213.14,667.60 L455.19,667.60 L377.59,590.00 L245.29,590.00 L207.60,552.31 L207.60,245.29 L245.29,207.60 L377.59,207.60 L455.19,130.00 L213.14,130.00 Z M529.30,130.00 L260.50,398.80 L529.30,667.60 L639.04,667.60 L370.24,398.80 L639.04,130.00 Z";
+
+const INCOMPAT_REASON_MESSAGES = {
+    empty: "当前画布为空",
+    video_output: "当前工作流输出为视频，不支持同步到 Photoshop",
+    audio_output: "当前工作流输出为音频，不支持同步到 Photoshop",
+    "3d_output": "当前工作流输出为 3D 模型，不支持同步到 Photoshop",
+    no_image_output: "当前工作流未包含图片或遮罩输出，不支持同步到 Photoshop",
+};
+
+export function getCompatibilityMessageKey(compatibility) {
+    if (!compatibility || compatibility.compatible) return "";
+    return INCOMPAT_REASON_MESSAGES[compatibility.reason] ?? INCOMPAT_REASON_MESSAGES.no_image_output;
+}
+
+function createBrandLogoIcon(className = "") {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 820 820");
+    svg.setAttribute("fill", "currentColor");
+    svg.setAttribute("aria-hidden", "true");
+    if (className) svg.setAttribute("class", className);
+    const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    group.setAttribute("transform", "translate(25.48 11.2)");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", BRAND_LOGO_PATH);
+    group.append(path);
+    svg.append(group);
+    return svg;
+}
 
 const ICON_PATHS = {
     layers: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5",
@@ -168,7 +205,7 @@ function mutateGraphOverrides(app, nodeId, patch) {
     graph.setDirtyCanvas?.(true, true);
 }
 
-export function createPsBridgePanel({ container, app, api, onSync, onNotify }) {
+export function createPsBridgePanel({ container, app, api, onSync, onNotify, fetchObjectInfo }) {
     const root = el("section", "henjicc-ps-panel");
     container.replaceChildren(root);
 
@@ -195,38 +232,72 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify }) {
     const currentWorkflowId = () => readGraphOverrides(app?.graph).workflowId ?? "";
 
     const refreshDraft = async () => {
-        if (disposed || !customizeOpen || !app?.graph) return;
+        if (disposed || !app?.graph) return;
         const rev = ++draftRevision;
         try {
             const { output } = await app.graphToPrompt(app.graph);
             if (disposed || rev !== draftRevision) return;
             if (!output || Object.keys(output).length === 0) {
-                draftSnapshot = { empty: true };
+                draftSnapshot = {
+                    empty: true,
+                    compatibility: {
+                        compatible: false,
+                        mediaKind: "none",
+                        reason: "empty",
+                        nonImageNodeIds: [],
+                        imageOutputCount: 0,
+                    },
+                };
             } else {
                 const uiWorkflow = app.graph.serialize?.() ?? { extra: app.graph.extra };
                 const overrides = readGraphOverrides(uiWorkflow);
-                const fallbackName = readActiveWorkflowName(app) || "ComfyUI Workflow";
-                const pkg = analyzeComfyPrompt(output, { uiWorkflow, name: fallbackName });
-                // Analyze without hideNodes so hidden default params stay visible to toggle back on.
-                const baseline = analyzeComfyPrompt(output, {
+                const objectInfo = typeof fetchObjectInfo === "function"
+                    ? await fetchObjectInfo(output, overrides)
+                    : undefined;
+                if (disposed || rev !== draftRevision) return;
+
+                const compatibility = assessPsCompatibility(output, {
                     uiWorkflow,
-                    name: fallbackName,
-                    overrides: { ...overrides, hideNodes: [] },
+                    overrides,
+                    objectInfo,
                 });
-                const exposedKeys = new Set(pkg.binding.params.map(p => `${p.nodeId}:${p.field}`));
-                const paramItems = [];
-                const seenKeys = new Set();
-                for (const param of [...pkg.binding.params, ...baseline.binding.params]) {
-                    const key = `${param.nodeId}:${param.field}`;
-                    if (seenKeys.has(key)) continue;
-                    seenKeys.add(key);
-                    paramItems.push({ param, exposed: exposedKeys.has(key) });
+
+                if (!compatibility.compatible) {
+                    draftSnapshot = { empty: false, compatibility };
+                } else {
+                    const fallbackName = readActiveWorkflowName(app) || "ComfyUI Workflow";
+                    const pkg = analyzeComfyPrompt(output, { uiWorkflow, name: fallbackName, objectInfo });
+                    // Analyze without hideNodes so hidden default params stay visible to toggle back on.
+                    const baseline = analyzeComfyPrompt(output, {
+                        uiWorkflow,
+                        name: fallbackName,
+                        objectInfo,
+                        overrides: { ...overrides, hideNodes: [] },
+                    });
+                    const exposedKeys = new Set(pkg.binding.params.map(p => `${p.nodeId}:${p.field}`));
+                    const paramItems = [];
+                    const seenKeys = new Set();
+                    for (const param of [...pkg.binding.params, ...baseline.binding.params]) {
+                        const key = `${param.nodeId}:${param.field}`;
+                        if (seenKeys.has(key)) continue;
+                        seenKeys.add(key);
+                        paramItems.push({ param, exposed: exposedKeys.has(key) });
+                    }
+                    draftSnapshot = { empty: false, compatibility, pkg, overrides, paramItems };
                 }
-                draftSnapshot = { empty: false, pkg, overrides, paramItems };
             }
         } catch {
             if (disposed || rev !== draftRevision) return;
-            draftSnapshot = { empty: true };
+            draftSnapshot = {
+                empty: true,
+                compatibility: {
+                    compatible: false,
+                    mediaKind: "none",
+                    reason: "empty",
+                    nonImageNodeIds: [],
+                    imageOutputCount: 0,
+                },
+            };
         }
         render();
     };
@@ -291,7 +362,7 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify }) {
             statusMessage = okMsg;
             statusIsError = false;
             notify("success", okMsg);
-            if (customizeOpen) await refreshDraft();
+            await refreshDraft();
         } catch {
             if (disposed) return;
             const errMsg = t("打开工作流失败");
@@ -595,7 +666,7 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify }) {
         // Header
         const header = el("header", "ps-header");
         const title = el("h3", "ps-title");
-        title.append(createSvgIcon("layers"), el("span", "", t("痕迹 AI · PS 桥接")));
+        title.append(createBrandLogoIcon(), el("span", "", t("痕迹 AI · PS 桥接")));
         const refreshBtn = el("button", "ps-icon-btn");
         refreshBtn.type = "button";
         refreshBtn.disabled = loadingList;
@@ -604,31 +675,47 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify }) {
         refreshBtn.append(createSvgIcon("refresh"));
         refreshBtn.addEventListener("click", () => {
             void refreshWorkflows();
-            if (customizeOpen) void refreshDraft();
+            void refreshDraft();
         });
         header.append(title, refreshBtn);
         fragment.append(header);
 
-        // Primary 1-Click Sync Button
-        const syncBtn = el("button", "ps-sync-btn");
-        syncBtn.type = "button";
-        syncBtn.disabled = syncing;
-        syncBtn.append(
-            createSvgIcon("upload"),
-            el("span", "", syncing ? t("正在同步…") : t("一键同步当前工作流到 PS")),
-        );
-        syncBtn.addEventListener("click", () => {
-            void onSync?.();
-        });
-        fragment.append(syncBtn);
+        const compat = draftSnapshot?.compatibility;
+        const isBlocked = compat && !compat.compatible;
 
-        if (statusMessage) {
-            const status = el("p", "ps-status", statusMessage);
-            if (statusIsError) status.dataset.state = "error";
-            fragment.append(status);
+        if (isBlocked) {
+            const noticeText = t(getCompatibilityMessageKey(compat));
+            fragment.append(el("p", "ps-incompat-box", noticeText));
+            if (statusMessage && statusMessage !== noticeText) {
+                const status = el("p", "ps-status", statusMessage);
+                if (statusIsError) status.dataset.state = "error";
+                fragment.append(status);
+            }
+        } else if (compat?.compatible) {
+            // Primary 1-Click Sync Button (only shown for Photoshop-compatible image/mask workflows)
+            const syncBtn = el("button", "ps-sync-btn");
+            syncBtn.type = "button";
+            syncBtn.disabled = syncing;
+            syncBtn.append(
+                createSvgIcon("upload"),
+                el("span", "", syncing ? t("正在同步…") : t("一键同步当前工作流到 PS")),
+            );
+            syncBtn.addEventListener("click", () => {
+                void onSync?.();
+            });
+            fragment.append(syncBtn);
+
+            if (statusMessage) {
+                const status = el("p", "ps-status", statusMessage);
+                if (statusIsError) status.dataset.state = "error";
+                fragment.append(status);
+            }
+
+            fragment.append(buildCustomizeSection());
+        } else {
+            fragment.append(el("p", "ps-empty", t("正在加载…")));
         }
 
-        fragment.append(buildCustomizeSection());
         fragment.append(buildWorkflowListSection());
 
         root.replaceChildren(fragment);
@@ -649,6 +736,7 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify }) {
 
     render();
     void refreshWorkflows();
+    void refreshDraft();
 
     return {
         render,

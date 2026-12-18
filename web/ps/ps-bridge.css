@@ -1,3 +1,26 @@
+/* Custom monochrome brand icon (Henjicc logo) styled identically to ComfyUI sidebar icons */
+.henjicc-brand-icon {
+    display: inline-block;
+    width: 1.25em;
+    height: 1.25em;
+    flex-shrink: 0;
+    background-color: currentColor;
+    --henjicc-logo-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 820 820'%3E%3Cg transform='translate(25.48 11.2)'%3E%3Cpath fill='black' d='M0.00,159.30 L0.00,638.30 L159.30,797.60 L769.04,797.60 L691.44,720.00 L191.44,720.00 L77.60,606.16 L77.60,191.44 L191.44,77.60 L691.44,77.60 L769.04,0.00 L159.30,0.00 Z M130.00,213.14 L130.00,584.46 L213.14,667.60 L455.19,667.60 L377.59,590.00 L245.29,590.00 L207.60,552.31 L207.60,245.29 L245.29,207.60 L377.59,207.60 L455.19,130.00 L213.14,130.00 Z M529.30,130.00 L260.50,398.80 L529.30,667.60 L639.04,667.60 L370.24,398.80 L639.04,130.00 Z'/%3E%3C/g%3E%3C/svg%3E");
+    -webkit-mask-image: var(--henjicc-logo-svg);
+    mask-image: var(--henjicc-logo-svg);
+    -webkit-mask-size: contain;
+    mask-size: contain;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    mask-position: center;
+}
+
+.side-bar-button-icon.henjicc-brand-icon {
+    width: 1.25rem;
+    height: 1.25rem;
+}
+
 .henjicc-ps-panel {
     --ps-bg: var(--comfy-menu-bg, var(--p-surface-900, #202127));
     --ps-surface: var(--comfy-input-bg, var(--p-surface-800, #2a2c34));
@@ -78,7 +101,7 @@
     width: 16px;
     height: 16px;
     flex: none;
-    color: var(--ps-accent);
+    color: var(--ps-fg);
 }
 
 .henjicc-ps-panel button,
@@ -150,6 +173,17 @@
 
 .henjicc-ps-panel .ps-status:empty {
     display: none;
+}
+
+.henjicc-ps-panel .ps-incompat-box {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: var(--ps-radius);
+    background: var(--ps-surface);
+    border: 1px solid var(--ps-border);
+    color: var(--ps-muted);
+    font-size: 12px;
+    line-height: 1.5;
 }
 
 .henjicc-ps-panel .ps-section {

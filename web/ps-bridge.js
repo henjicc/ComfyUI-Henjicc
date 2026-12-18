@@ -7,6 +7,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import {
     analyzeComfyPrompt,
+    assessPsCompatibility,
     getNodeOutputRoleOverride,
     isLayerInputCandidateClass,
     isNodeExposedOverride,
@@ -16,7 +17,7 @@ import {
     resolveExecutionNodeId,
     writeNodeOverride,
 } from "./ps/graph-analyzer.js";
-import { createPsBridgePanel, createTranslator } from "./ps/publisher-ui.js";
+import { createPsBridgePanel, createTranslator, getCompatibilityMessageKey } from "./ps/publisher-ui.js";
 
 const STYLE_ID = "henjicc-ps-bridge-style";
 const SIDEBAR_TAB_ID = "henjicc-ps-bridge";
@@ -60,7 +61,19 @@ if (typeof document !== "undefined" && !document.getElementById(STYLE_ID)) {
 let activePanel = null;
 let lastToolboxNode = null;
 let isSyncing = false;
+let draftRefreshTimer = null;
 const objectInfoCache = new Map();
+
+function scheduleDraftRefresh(delayMs = 250) {
+    if (!activePanel) return;
+    if (draftRefreshTimer !== null) {
+        clearTimeout(draftRefreshTimer);
+    }
+    draftRefreshTimer = setTimeout(() => {
+        draftRefreshTimer = null;
+        void activePanel?.refreshDraft?.();
+    }, delayMs);
+}
 
 function getLocale() {
     return (
@@ -168,9 +181,24 @@ async function fetchRelevantObjectInfo(prompt, overrides) {
         ),
     );
 
+    // Collect terminal nodes (zero outgoing links) so unknown third-party video/audio/3D
+    // output nodes can be identified via their `/object_info` output_node & input types.
+    const referencedSources = new Set();
+    for (const node of Object.values(prompt)) {
+        if (!node?.inputs) continue;
+        for (const val of Object.values(node.inputs)) {
+            if (Array.isArray(val) && val.length === 2 && (typeof val[0] === "string" || typeof val[0] === "number")) {
+                referencedSources.add(String(val[0]));
+            }
+        }
+    }
+
     for (const [nodeId, node] of Object.entries(prompt)) {
         const cls = node?.class_type;
         if (!cls) continue;
+        if (!referencedSources.has(nodeId) && !isOutputNodeClass(cls)) {
+            classesToFetch.add(cls);
+        }
         if (cls === "LoraLoader" || cls === "LoraLoaderModelOnly" || showNodeIds.has(nodeId)) {
             classesToFetch.add(cls);
         }
@@ -243,6 +271,20 @@ async function syncCurrentWorkflow() {
         const uiWorkflow = typeof graph.serialize === "function" ? graph.serialize() : null;
         const overrides = readGraphOverrides(uiWorkflow ?? graph);
         const objectInfo = await fetchRelevantObjectInfo(output, overrides);
+
+        const compatibility = assessPsCompatibility(output, {
+            uiWorkflow,
+            overrides,
+            objectInfo,
+        });
+        if (!compatibility.compatible) {
+            const msg = t(getCompatibilityMessageKey(compatibility));
+            showToast("warn", msg);
+            activePanel?.setStatus(msg, true);
+            await activePanel?.refreshDraft?.();
+            return null;
+        }
+
         const fallbackName = readActiveWorkflowName() || "ComfyUI Workflow";
 
         const pkg = analyzeComfyPrompt(output, {
@@ -443,9 +485,18 @@ app.registerExtension({
     },
 
     setup() {
+        app?.canvas?.canvas?.addEventListener?.("litegraph:canvas", event => {
+            if (event?.detail?.subType === "after-change") {
+                scheduleDraftRefresh(250);
+            }
+        });
+        app?.canvas?.canvas?.addEventListener?.("subgraph-opened", () => {
+            scheduleDraftRefresh(150);
+        });
+
         app?.extensionManager?.registerSidebarTab?.({
             id: SIDEBAR_TAB_ID,
-            icon: "icon-[lucide--layers]",
+            icon: "henjicc-brand-icon",
             title: t("痕迹 PS"),
             tooltip: t("痕迹 AI · PS 桥接"),
             type: "custom",
@@ -457,9 +508,14 @@ app.registerExtension({
                     api,
                     onSync: syncCurrentWorkflow,
                     onNotify: showToast,
+                    fetchObjectInfo: fetchRelevantObjectInfo,
                 });
             },
             destroy() {
+                if (draftRefreshTimer !== null) {
+                    clearTimeout(draftRefreshTimer);
+                    draftRefreshTimer = null;
+                }
                 activePanel?.dispose();
                 activePanel = null;
             },
