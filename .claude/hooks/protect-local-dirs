@@ -1,0 +1,394 @@
+#!/usr/bin/env bash
+# Claude Code PreToolUse 钩子：拦截直接删除或移走 .worktrees/ 与 .local-data/ 的命令。
+# 仅依赖 bash 与 awk，不依赖 jq/node/python；仅在改动本文件时按需运行 .claude/hooks/selftest。
+# 规则依据：.gitignore、rules/git-workflow.md、rules/experience/repo-privacy-cleanup.md。
+set -u
+export LC_ALL=C
+
+# 从标准输入的 JSON 里只提取 tool_input.command，避免 cwd（例如身处工作树内）或 description 触发误拦。
+# 若非 Bash 工具或没有 command 字段，直接放行。直接 exec awk 读 stdin，避免额外 fork cat。
+exec awk '
+function json_unescape(s,    i, n, c, nx, out) {
+  out = ""
+  n = length(s)
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (c == "\\" && i < n) {
+      i++
+      nx = substr(s, i, 1)
+      if (nx == "n") out = out "\n"
+      else if (nx == "r") out = out "\r"
+      else if (nx == "t") out = out "\t"
+      else if (nx == "\"" || nx == "\\" || nx == "/") out = out nx
+      else out = out "\\" nx
+    } else {
+      out = out c
+    }
+  }
+  return out
+}
+
+function skip_ws(s, p, n) {
+  while (p <= n && substr(s, p, 1) ~ /[ \t\r\n]/) p++
+  return p
+}
+
+# 读取从 p（指向起始双引号）开始的 JSON 字符串，返回闭合引号后一位，内容存入 parsed_str
+function read_json_string(s, p, n,    start, c, esc) {
+  start = p + 1
+  p++
+  esc = 0
+  while (p <= n) {
+    c = substr(s, p, 1)
+    if (esc) {
+      esc = 0
+    } else if (c == "\\") {
+      esc = 1
+    } else if (c == "\"") {
+      parsed_str = json_unescape(substr(s, start, p - start))
+      return p + 1
+    }
+    p++
+  }
+  parsed_str = ""
+  return -1
+}
+
+# 跳过任意 JSON 值，返回下一个位置
+function skip_json_value(s, p, n,    c, depth, in_s, esc) {
+  p = skip_ws(s, p, n)
+  if (p > n) return p
+  c = substr(s, p, 1)
+  if (c == "\"") {
+    return read_json_string(s, p, n)
+  } else if (c == "{" || c == "[") {
+    depth = 0; in_s = 0; esc = 0
+    while (p <= n) {
+      c = substr(s, p, 1)
+      if (in_s) {
+        if (esc) esc = 0
+        else if (c == "\\") esc = 1
+        else if (c == "\"") in_s = 0
+      } else {
+        if (c == "\"") in_s = 1
+        else if (c == "{" || c == "[") depth++
+        else if (c == "}" || c == "]") {
+          depth--
+          if (depth == 0) return p + 1
+        }
+      }
+      p++
+    }
+    return -1
+  } else {
+    while (p <= n && substr(s, p, 1) !~ /[ \t\r\n,}\]]/) p++
+    return p
+  }
+}
+
+# 在一个 JSON 对象（p 指向 "{"）的顶层找目标键，返回冒号后值起点（找不到返回 0）
+function find_key_in_obj(s, p, n, target_key,    c, key) {
+  p = skip_ws(s, p, n)
+  if (p > n || substr(s, p, 1) != "{") return 0
+  p++
+  while (p <= n) {
+    p = skip_ws(s, p, n)
+    if (p > n) return 0
+    c = substr(s, p, 1)
+    if (c == "}") return 0
+    if (c == ",") { p++; continue }
+    if (c != "\"") return 0
+    p = read_json_string(s, p, n)
+    if (p < 0) return -1
+    key = parsed_str
+    p = skip_ws(s, p, n)
+    if (substr(s, p, 1) != ":") return -1
+    p = skip_ws(s, p + 1, n)
+    if (key == target_key) return p
+    p = skip_json_value(s, p, n)
+    if (p < 0) return -1
+  }
+  return 0
+}
+
+function trim(s) {
+  sub(/^[ \t\r\n]+/, "", s)
+  sub(/[ \t\r\n]+$/, "", s)
+  return s
+}
+
+# 把 shell 命令拆成独立语句，并把 $(...) 与 `...` 里的命令替换也一并抽出来检查
+function collect_segments(cmd,    i, n, c, nx, q, esc, cur, depth, sub_start, sub_cmd) {
+  n = length(cmd)
+  q = ""
+  esc = 0
+  cur = ""
+  for (i = 1; i <= n; i++) {
+    c = substr(cmd, i, 1)
+    nx = (i < n ? substr(cmd, i + 1, 1) : "")
+    if (esc) {
+      cur = cur c
+      esc = 0
+      continue
+    }
+    if (q == "'"'"'") {
+      cur = cur c
+      if (c == "'"'"'") q = ""
+      continue
+    }
+    if (c == "\\") {
+      cur = cur c
+      esc = 1
+      continue
+    }
+    if (q == "\"") {
+      if (c == "\"") {
+        cur = cur c
+        q = ""
+        continue
+      }
+      if (c == "$" && nx == "(") {
+        sub_start = i + 2
+        depth = 1
+        i += 2
+        while (i <= n && depth > 0) {
+          if (substr(cmd, i, 1) == "(") depth++
+          else if (substr(cmd, i, 1) == ")") depth--
+          if (depth > 0) i++
+        }
+        sub_cmd = substr(cmd, sub_start, i - sub_start)
+        collect_segments(sub_cmd)
+        cur = cur " "
+        continue
+      }
+      if (c == "`") {
+        sub_start = i + 1
+        i++
+        while (i <= n && substr(cmd, i, 1) != "`") i++
+        sub_cmd = substr(cmd, sub_start, i - sub_start)
+        collect_segments(sub_cmd)
+        cur = cur " "
+        continue
+      }
+      cur = cur c
+      continue
+    }
+    # 非引号上下文
+    if (c == "'"'"'" || c == "\"") {
+      q = c
+      cur = cur c
+      continue
+    }
+    if (c == "$" && nx == "(") {
+      sub_start = i + 2
+      depth = 1
+      i += 2
+      while (i <= n && depth > 0) {
+        if (substr(cmd, i, 1) == "(") depth++
+        else if (substr(cmd, i, 1) == ")") depth--
+        if (depth > 0) i++
+      }
+      sub_cmd = substr(cmd, sub_start, i - sub_start)
+      collect_segments(sub_cmd)
+      cur = cur " "
+      continue
+    }
+    if (c == "`") {
+      sub_start = i + 1
+      i++
+      while (i <= n && substr(cmd, i, 1) != "`") i++
+      sub_cmd = substr(cmd, sub_start, i - sub_start)
+      collect_segments(sub_cmd)
+      cur = cur " "
+      continue
+    }
+    if (c == "\n" || c == ";") {
+      if (trim(cur) != "") segments[++seg_count] = trim(cur)
+      cur = ""
+      continue
+    }
+    if ((c == "&" && nx == "&") || (c == "|" && nx == "|")) {
+      if (trim(cur) != "") segments[++seg_count] = trim(cur)
+      cur = ""
+      i++
+      continue
+    }
+    if (c == "|") {
+      if (trim(cur) != "") segments[++seg_count] = trim(cur)
+      cur = ""
+      continue
+    }
+    cur = cur c
+  }
+  if (trim(cur) != "") segments[++seg_count] = trim(cur)
+}
+
+function is_git_worktree_cmd(seg_lc,    s) {
+  s = seg_lc
+  # 去掉前置环境变量赋值，如 FOO=1 git worktree ...
+  while (s ~ /^[a-z_][a-z0-9_]*=[^ \t]+[ \t]+/) {
+    sub(/^[a-z_][a-z0-9_]*=[^ \t]+[ \t]+/, "", s)
+  }
+  if (s !~ /^git(\.exe)?[ \t]+/) return 0
+  sub(/^git(\.exe)?[ \t]+/, "", s)
+  # 跳过常见全局参数：-C <dir>、-c <k=v>、--git-dir=<d>、--work-tree=<d>
+  while (s ~ /^(-c[ \t]+[^ \t]+|-c[ \t]+"[^"]+"|--[a-z-]+(=[^ \t]+)?)[ \t]+/) {
+    sub(/^(-c[ \t]+[^ \t]+|-c[ \t]+"[^"]+"|--[a-z-]+(=[^ \t]+)?)[ \t]+/, "", s)
+  }
+  return (s ~ /^worktree([ \t]+|$)/)
+}
+
+function is_dangerous_git_clean(seg_lc,    s, args, i, n, tok, has_x, has_d, rest, has_path, only_local) {
+  s = seg_lc
+  while (s ~ /^[a-z_][a-z0-9_]*=[^ \t]+[ \t]+/) {
+    sub(/^[a-z_][a-z0-9_]*=[^ \t]+[ \t]+/, "", s)
+  }
+  if (s !~ /^git(\.exe)?[ \t]+/) return 0
+  sub(/^git(\.exe)?[ \t]+/, "", s)
+  while (s ~ /^(-c[ \t]+[^ \t]+|-c[ \t]+"[^"]+"|--[a-z-]+(=[^ \t]+)?)[ \t]+/) {
+    sub(/^(-c[ \t]+[^ \t]+|-c[ \t]+"[^"]+"|--[a-z-]+(=[^ \t]+)?)[ \t]+/, "", s)
+  }
+  if (s !~ /^clean([ \t]+|$)/) return 0
+  sub(/^clean[ \t]*/, "", s)
+  # -n / --dry-run 只预览，放行
+  if (s ~ /(^|[ \t])(-[a-z]*n[a-z]*|--dry-run)([ \t]|$)/) return 0
+  has_x = (s ~ /(^|[ \t])-[a-z]*x[a-z]*([ \t]|$)/)
+  has_d = (s ~ /(^|[ \t])-[a-z]*d[a-z]*([ \t]|$)/)
+  if (!(has_x && has_d)) return 0
+  # 若显式限定路径仅在 .local/ 下（如 git clean -fdx -- .local），放行；否则会一并清空 .worktrees/ 与 .local-data/
+  if (index(s, "--") > 0) {
+    rest = s
+    sub(/^.*--[ \t]*/, "", rest)
+    n = split(rest, args, /[ \t]+/)
+    has_path = 0
+    only_local = 1
+    for (i = 1; i <= n; i++) {
+      tok = args[i]
+      gsub(/^["'"'"']|["'"'"']$/, "", tok)
+      gsub(/\\/, "/", tok)
+      sub(/^\.\//, "", tok)
+      if (tok == "") continue
+      has_path = 1
+      if (tok !~ /^\.local(\/|$)/) only_local = 0
+    }
+    if (has_path && only_local) return 0
+  }
+  return 1
+}
+
+function is_destructive_seg(seg_lc) {
+  # 纯输出命令（不含命令替换，命令替换已拆出检查）直接放行
+  if (seg_lc ~ /^(echo|printf)[ \t]+/) return 0
+  # 常见 shell / cmd / PowerShell / 脚本破坏性操作
+  if (seg_lc ~ /(^|[ \t(&])(rm|rmdir|rd|del|erase|unlink|mv|remove-item|ri|move-item|mi)(\.exe)?([ \t]|$)/) return 1
+  if (seg_lc ~ /(^|[ \t])find[ \t]+.*([ \t]-delete([ \t]|$)|-exec[ \t]+(rm|rmdir|unlink|mv)([ \t]|$))/) return 1
+  if (seg_lc ~ /(^|[ \t])xargs[ \t]+.*(^|[ \t])(rm|rmdir|unlink|mv)([ \t]|$)/) return 1
+  if (seg_lc ~ /(shutil\.rmtree|os\.remove|os\.unlink|os\.rmdir|pathlib.*unlink|(fs|fsp|promises|\))\.(rm|rmsync|rmdir|rmdirsync|unlink|unlinksync)[ \t]*\(|directory\]::delete|clear-content)/) return 1
+  if (seg_lc ~ /(^|[ \t])git(\.exe)?[ \t]+.*clean([ \t]|$)/) return 1
+  return 0
+}
+
+function is_recursive_seg(seg_lc) {
+  if (seg_lc ~ /(^|[ \t])-[a-z]*r[a-z]*([ \t]|$)/) return 1
+  if (seg_lc ~ /(^|[ \t])--(recursive|delete)([ \t]|$)/) return 1
+  if (seg_lc ~ /(^|[ \t])\/s([ \t]|$)/) return 1
+  if (seg_lc ~ /(^|[ \t])-recurse([ \t]|$)/) return 1
+  if (seg_lc ~ /(shutil\.rmtree|recursive[ \t]*:[ \t]*true|\[system\.io\.directory\]::delete\([^,]+,[ \t]*\$true)/) return 1
+  if (seg_lc ~ /(^|[ \t])find[ \t]+.*-delete([ \t]|$)/) return 1
+  return 0
+}
+
+# 检查片段里出现的 .worktrees 路径是否全部位于至少两级子路径（.worktrees/<slug>/<subpath>）下；
+# 只要存在根目录 .worktrees、通配符 .worktree* 或单层 .worktrees/<slug>，即返回 1（命中受保护工作树顶层）
+function hits_worktrees_root_or_top(seg_norm,    s, rest, m) {
+  s = seg_norm
+  # 通配符 .worktree* 直接拦
+  if (s ~ /(^|[ \t"'"'"'=\/:(\[,])\.worktree[*?]/) return 1
+  while (match(s, /(^|[ \t"'"'"'=\/:(\[,])\.worktrees([^ \t"'"'"';|&)\],]*)/)) {
+    m = substr(s, RSTART, RLENGTH)
+    s = substr(s, RSTART + RLENGTH)
+    # 剥离前导分隔符与 .worktrees
+    sub(/^.*\.worktrees/, "", m)
+    # 去掉末尾多余的斜杠
+    sub(/\/+$/, "", m)
+    # m 为空（即 .worktrees 本身）、/*、或仅一层 /<slug>（不含第二个 /）都属于受保护顶层
+    if (m == "" || m ~ /^\/[*?]/ || m !~ /^\/[^\/]+\/[^\/]+/) {
+      return 1
+    }
+  }
+  return 0
+}
+
+function block(msg) {
+  print "✗ 已拦截受保护目录的破坏性操作：" msg > "/dev/stderr"
+  exit 2
+}
+
+{ buf = (NR == 1 ? $0 : buf "\n" $0) }
+
+END {
+  if (NR == 0 || buf == "") exit 0
+  n = length(buf)
+  # 若提供 tool_name 且不是 Bash，直接放行
+  p = find_key_in_obj(buf, 1, n, "tool_name")
+  if (p > 0 && substr(buf, p, 1) == "\"") {
+    read_json_string(buf, p, n)
+    if (parsed_str != "" && parsed_str != "Bash") exit 0
+  }
+
+  ti = find_key_in_obj(buf, 1, n, "tool_input")
+  cmd = ""
+  if (ti > 0) {
+    cp = find_key_in_obj(buf, ti, n, "command")
+    if (cp > 0 && substr(buf, cp, 1) == "\"") {
+      read_json_string(buf, cp, n)
+      cmd = parsed_str
+    }
+  } else {
+    # 兜底：输入非标准 JSON 但明显包含对受保护目录的直接删除，按 fail-closed 拦截
+    low = tolower(buf)
+    gsub(/\\/, "/", low)
+    if (low ~ /\.local-data|\.worktrees/ && is_destructive_seg(low)) {
+      block("输入无法解析为标准 Bash hook 载荷且包含对 .worktrees/ 或 .local-data/ 的破坏性操作。")
+    }
+    exit 0
+  }
+
+  if (cmd == "") exit 0
+
+  seg_count = 0
+  collect_segments(cmd)
+
+  for (i = 1; i <= seg_count; i++) {
+    seg = segments[i]
+    seg_lc = tolower(seg)
+    seg_norm = seg_lc
+    gsub(/\\+/, "/", seg_norm)
+
+    if (is_git_worktree_cmd(seg_lc)) continue
+
+    if (is_dangerous_git_clean(seg_lc)) {
+      block("git clean -fdx 会一并清空被忽略的 .worktrees/ 与 .local-data/。清理一次性缓存请用 scripts/clean-local，或显式限定到 -- .local。")
+    }
+
+    if (!is_destructive_seg(seg_lc)) continue
+
+    # 1. 保护 .local-data/（含 .local* 这类会连带匹配 .local-data 的通配符）
+    if (seg_norm ~ /(^|[ \t"'"'"'=\/:(\[,])\.local-data([\/\t "'\''";|&)\],*?]|$)/ ||
+        seg_norm ~ /(^|[ \t"'"'"'=\/:(\[,])\.local[*?]/) {
+      block("禁止直接删除或移走 .local-data/（本机持久数据不可当缓存清空）。若确需清理一次性缓存请用 scripts/clean-local；需要迁移持久数据请先由用户确认。")
+    }
+
+    # 2. 保护 .worktrees/
+    if (seg_norm ~ /(^|[ \t"'"'"'=\/:(\[,])\.worktree(s([\/\t "'\''";|&)\],*?]|$)|[*?])/) {
+      if (is_recursive_seg(seg_lc)) {
+        block("禁止对 .worktrees/ 及其子目录执行递归删除（容易穿透符号链接或 Windows 联接点删毁主仓库依赖）。请先逐个非递归断开联接点并确认归零，再用 git worktree remove + git worktree prune 清理。")
+      }
+      if (hits_worktrees_root_or_top(seg_norm)) {
+        block("禁止直接删除或移走 .worktrees/ 或工作树根目录。移除工作树请按规范核对状态、断开联接点后使用 git worktree remove 与 git worktree prune。")
+      }
+    }
+  }
+  exit 0
+}
+'

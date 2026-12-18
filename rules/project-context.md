@@ -28,6 +28,9 @@ template_state: ready
 | `text/visual_prompt.py`、`text/visual_prompt_nodes.py` | Qwen3-VL 原图/视频拼图理解及提示词优化 |
 | `web/`、`locales/` | 本包节点、已授权原生 LoadImage 增强及 PS 桥接 Nodes 2.0 扩展（`web/ps-bridge.js`、`web/ps/`）的界面与中英文翻译 |
 | `tests/` | 节点计算、边界、请求安全及前端交互回归 |
+| `rules/ps-co-dev.md` | 与 Photoshop 插件仓 `henji-ai-ps` 的双仓协作与 Henji Bridge v1 协议同步规范 |
+| `rules/private-content.md`、`.githooks/pre-commit` | 开源隐私门禁、本地三层目录保护与 CI 全量扫描（`.github/workflows/privacy-check.yml`） |
+| `.local-data/dev-env.md`（不进 Git） | 本机双仓路径、ComfyUI 宿主启动参数与端口（被 `.gitignore` 忽略并受钩子保护，仅本机 AI 读取） |
 
 节点与配套处理逻辑按 `image/`、`media/`、`video/`、`audio/`、`text/` 分类，共享资源服务位于 `library/`。根目录仅保留 Python 注册入口；分类包的 `__init__.py` 保持轻量，由根入口显式导入，不扫描注册或保留旧平铺模块作为兼容壳。
 
@@ -47,7 +50,7 @@ template_state: ready
 
 ## 开发与集成入口
 
-- 安装目录为目标宿主的 `custom_nodes/ComfyUI-Henjicc`，可以是当前工程的目录联接；每次联调按实际文件和进程核验，不假定同名已加载目录就是当前源码。
+- 安装目录为目标宿主的 `custom_nodes/ComfyUI-Henjicc`，可以是当前工程的目录联接；每次联调按实际文件和进程核验，不假定同名已加载目录就是当前源码。本机双仓路径与宿主启动参数统一存放在不进 Git 的 `.local-data/dev-env.md`。
 - 使用实际宿主的 Python，并将宿主根目录加入 `PYTHONPATH`，仅运行与当前改动相关的精准测试模块（如 `python -m unittest tests.test_ps_bridge -v`）；前端扩展仅运行相关单测文件（如 `node --test tests/ps-graph-analyzer.test.mjs`）。日常严禁全量 `unittest discover` 或 `tests/*.test.mjs` 扫测（已由底层钩子与守卫拦截，确需全量时显式设置 `HENJI_ALLOW_FULL_TEST=1`，详单见 [验证与完成标准](testing.md)）。不在这里保存个人绝对路径、固定端口、硬件清单或本机测试流水账。
 - 控制宿主前按 [控制操作规程](comfyui-nodes.md#控制操作规程) 核验服务、队列及活动页面。纯文档和规则变更无需启动服务；节点联调仅运行任务所需的最小图，不修改用户日常工作流。
 - 源码、schema、依赖配置和测试是实现事实入口；README 说明节点功能，规则维护流程见 [rule-maintenance.md](rule-maintenance.md)。`ready` 保持不变，日常整理不重复初始化。

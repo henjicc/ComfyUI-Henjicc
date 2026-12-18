@@ -15,7 +15,7 @@ test("blocks full-suite Python unittest and pytest invocations", () => {
     "python -m unittest -v",
     "python -munittest discover -s tests -v",
     "python -m unittest discover -s tests -v",
-    "& 'D:\\anaconda\\ComfyUI\\python.exe' -m unittest discover -s tests -v",
+    "& 'C:\\Tools\\ComfyEnv\\python.exe' -m unittest discover -s tests -v",
     "python -m unittest discover -s tests -p 'test_*.py'",
     "python -m unittest tests",
     "python -m unittest tests.test_a tests.test_b tests.test_c tests.test_d tests.test_e tests.test_f",
@@ -53,7 +53,7 @@ test("blocks full-suite and glob Node test invocations", () => {
 test("allows targeted single-file or <=5 test invocations and non-test commands", () => {
   const allowedCommands = [
     "python -m unittest tests.test_ps_bridge -v",
-    "& 'D:\\anaconda\\ComfyUI\\python.exe' -m unittest tests.test_ps_bridge -v",
+    "& 'C:\\Tools\\ComfyEnv\\python.exe' -m unittest tests.test_ps_bridge -v",
     "python -m unittest tests.test_ps_bridge.TestPsBridge.test_health",
     "python -m unittest tests/test_ps_bridge.py -v",
     "python -m unittest discover -s tests -p test_ps_bridge.py -v",

@@ -2,6 +2,11 @@
 .agents/
 .claude/
 .github/
+.githooks/
+.gitattributes
+.local/
+.local-data/
+.worktrees/
 rules/
 scripts/
 tests/

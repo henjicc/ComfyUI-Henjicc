@@ -1,4 +1,9 @@
 {
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
   "hooks": {
     "PreToolUse": [
       {
@@ -9,6 +14,15 @@
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-test-commands.cjs\"",
             "timeout": 10,
             "statusMessage": "检查测试命令范围（仅允许精准测试）"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-local-dirs\""
           }
         ]
       }

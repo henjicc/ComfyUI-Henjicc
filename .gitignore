@@ -14,3 +14,13 @@ node_modules/
 dist/
 build/
 *.egg-info/
+
+# 本机三层目录（按删除代价划分，永不进仓库；见 AGENTS.md、rules/git-workflow.md、rules/private-content.md）
+# 活工作区：统一存放 git worktree，禁止直接删目录，须走安全清理流程
+/.worktrees/
+# 本机持久数据：本机联调环境配置（如 dev-env.md）、真实回归样本等删后重建代价高的数据，不可当缓存清
+/.local-data/
+# 一次性临时产物与缓存：草稿、截图、录屏、验收证据、任务记录、调试输出，随时可清空
+/.local/
+# Claude Code 按本机绝对路径生成的项目会话与自动记忆目录，禁止提交
+/.claude/projects/

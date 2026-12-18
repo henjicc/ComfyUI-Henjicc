@@ -1,0 +1,4 @@
+# 钩子与工具脚本固定用 LF；Windows 检出成 CRLF 会导致 bash 无法运行
+.githooks/* text eol=lf
+.claude/hooks/* text eol=lf
+scripts/* text eol=lf

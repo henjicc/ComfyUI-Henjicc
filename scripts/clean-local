@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+# 安全清理本机一次性产物目录（仅操作仓库根目录下的 .local/）。
+# 永不触碰 .local-data/ 与 .worktrees/；删除前强制检查符号链接与 Windows 联接点（ReparsePoint），发现即中止。
+# 用法：scripts/clean-local [--dry-run|-n] [--only <子路径>]... [-h|--help]
+set -eu
+export LC_ALL=C
+
+usage() {
+  cat <<'EOF'
+用法：scripts/clean-local [选项]
+
+只清理仓库根目录下的 .local/（一次性临时产物与缓存），绝不触碰 .local-data/ 与 .worktrees/。
+删除前会扫描目标内的符号链接与 Windows 联接点（ReparsePoint），发现未断开链接即中止。
+
+选项：
+  -n, --dry-run          只预览待清理目标与占用，不执行删除
+      --only <子路径>    只清理 .local/<子路径>（可多次指定，禁止 .. 或绝对路径）
+  -h, --help             显示帮助
+EOF
+}
+
+die() { echo "✗ $*" >&2; exit 1; }
+
+dry_run=0
+only_paths=()
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -n|--dry-run)
+      dry_run=1
+      shift
+      ;;
+    --only)
+      [ $# -ge 2 ] || die "--only 需要指定 .local/ 下的相对子路径"
+      only_paths+=("$2")
+      shift 2
+      ;;
+    --only=*)
+      only_paths+=("${1#--only=}")
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "未知参数：$1（使用 --help 查看用法）"
+      ;;
+  esac
+done
+
+# 优先以当前 Git 仓库顶层为准；非 Git 目录时回退到脚本上级目录
+script_dir=$(cd "$(dirname "$0")" && pwd)
+if root=$(git rev-parse --show-toplevel 2>/dev/null); then
+  :
+else
+  root=$(cd "$script_dir/.." && pwd)
+fi
+
+local_root="$root/.local"
+
+validate_subpath() {
+  local raw=$1 norm seg
+  norm=${raw//\\//}
+  norm=${norm#./}
+  norm=${norm%/}
+  [ -n "$norm" ] || die "--only 子路径不能为空"
+  case "$norm" in
+    /*|[A-Za-z]:*) die "--only 只接受 .local/ 内的相对路径：$raw" ;;
+  esac
+  # 逐段检查，阻止 .. 跳出 .local/
+  IFS=/ read -r -a segs <<< "$norm"
+  for seg in "${segs[@]}"; do
+    case "$seg" in
+      ''|'.'|'..') die "--only 包含非法路径段：$raw" ;;
+    esac
+  done
+  printf '%s' "$norm"
+}
+
+is_windows_env() {
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 判断单个路径本身是否为符号链接或 Windows 目录联接点
+is_reparse_self() {
+  local p=$1 parent base
+  [ -L "$p" ] && return 0
+  # Windows NTFS Junction 仅存在于目录上；普通文件跳过启动 cmd.exe
+  if [ -d "$p" ] && is_windows_env && command -v cmd.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
+    parent=$(dirname "$p")
+    base=$(basename "$p")
+    if [ -d "$parent" ] && [ -n "$(MSYS_NO_PATHCONV=1 cmd.exe /c dir /AL /B "$(cygpath -w "$parent")" 2>/dev/null | tr -d '\r' | awk -v b="$base" '$0==b')" ]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# 检查目标自身及子树中是否存在符号链接或 Windows 联接点；有发现则返回 0 并将列表写到标准输出
+find_reparse_links() {
+  local target=$1 found="" win_target win_hits
+  if is_reparse_self "$target"; then
+    found="$target"
+  elif [ -d "$target" ]; then
+    found=$(find "$target" -type l 2>/dev/null || true)
+    # Windows 下额外用 dir /AL 复核 NTFS Junction / 挂载点，避免某些环境下 find -type l 漏检
+    if is_windows_env && command -v cmd.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
+      win_target=$(cygpath -w "$target")
+      win_hits=$(MSYS_NO_PATHCONV=1 cmd.exe /c dir /AL /S /B "$win_target" 2>/dev/null | tr -d '\r' || true)
+      if [ -n "$win_hits" ]; then
+        if [ -n "$found" ]; then
+          found="$found"$'\n'"$win_hits"
+        else
+          found="$win_hits"
+        fi
+      fi
+    fi
+  fi
+  if [ -n "$found" ]; then
+    printf '%s\n' "$found" | awk '!seen[$0]++'
+    return 0
+  fi
+  return 1
+}
+
+if [ ! -e "$local_root" ] && [ ! -L "$local_root" ]; then
+  echo "无需清理：$local_root 不存在。"
+  exit 0
+fi
+
+# .local 本身若是符号链接/联接点，必须直接拒绝，避免顺着链接删到仓库外
+if is_reparse_self "$local_root"; then
+  die "$local_root 本身是符号链接或 Windows 联接点，已中止。"
+fi
+
+targets=()
+if [ ${#only_paths[@]} -eq 0 ]; then
+  while IFS= read -r -d '' entry; do
+    targets+=("$entry")
+  done < <(find "$local_root" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+  if [ ${#targets[@]} -eq 0 ]; then
+    echo "无需清理：$local_root 已为空。"
+    exit 0
+  fi
+else
+  for raw in "${only_paths[@]}"; do
+    sub=$(validate_subpath "$raw")
+    # 逐级检查中间祖先目录，防止 .local/link/sub 借祖先链接穿透到仓库外
+    walk="$local_root"
+    IFS=/ read -r -a segs <<< "$sub"
+    for seg in "${segs[@]}"; do
+      walk="$walk/$seg"
+      if is_reparse_self "$walk"; then
+        die "检测到符号链接或 Windows 联接点，已中止：$walk"
+      fi
+    done
+    t="$local_root/$sub"
+    if [ ! -e "$t" ] && [ ! -L "$t" ]; then
+      echo "跳过（不存在）：.local/$sub"
+      continue
+    fi
+    targets+=("$t")
+  done
+  if [ ${#targets[@]} -eq 0 ]; then
+    echo "无需清理：指定目标均不存在。"
+    exit 0
+  fi
+fi
+
+# 1. 删除前全量扫描符号链接与 Windows 联接点
+# 全量清理 .local/ 时整树只扫描一次，避免 Windows 上按子目录重复启动 cmd.exe
+links_found=""
+if [ ${#only_paths[@]} -eq 0 ]; then
+  if hits=$(find_reparse_links "$local_root"); then
+    links_found="$hits"
+  fi
+else
+  for t in "${targets[@]}"; do
+    if hits=$(find_reparse_links "$t"); then
+      links_found="${links_found}${links_found:+$'\n'}${hits}"
+    fi
+  done
+fi
+
+if [ -n "$links_found" ]; then
+  echo "✗ 检测到未断开的符号链接或 Windows 联接点，已中止清理（防止穿透删除外部目录）：" >&2
+  printf '%s\n' "$links_found" | sed 's/^/    /' >&2
+  echo "请先逐个非递归断开以上链接并确认归零，再重新运行 scripts/clean-local。" >&2
+  exit 2
+fi
+
+# 2. 展示清单（或 dry-run 预览）
+for t in "${targets[@]}"; do
+  rel=${t#"$root"/}
+  size=$(du -sh "$t" 2>/dev/null | awk '{print $1}' || echo "?")
+  if [ "$dry_run" -eq 1 ]; then
+    echo "[dry-run] 将清理：$rel ($size)"
+  else
+    rm -rf -- "$t"
+    echo "已清理：$rel ($size)"
+  fi
+done
+
+if [ "$dry_run" -eq 1 ]; then
+  echo "预览结束（未删除任何文件）。"
+fi

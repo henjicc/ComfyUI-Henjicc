@@ -29,7 +29,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 function findPythonExecutable() {
     const candidates = [
         process.env.COMFYUI_PYTHON,
-        "D:\\anaconda\\ComfyUI\\python.exe",
+        process.env.PYTHON,
         "python",
         "python3",
     ].filter(Boolean);
