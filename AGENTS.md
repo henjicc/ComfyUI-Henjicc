@@ -22,6 +22,7 @@
 - 若规则导致暂停、请求确认或无法完成，指出具体文件与条款，说明缺少的决定或权限，区分明确要求与自己的推断。
 - 不删除、覆盖、stash 或误提交用户已有改动；不泄漏敏感信息，不伪造成功。不擅自执行强制推送、历史改写、真实数据删除、生产变更、发布、部署、付费或对外发消息。
 - 本任务的普通提交和推送已配置的当前上游按 Git 规则自主执行；其他外部副作用确认现有授权是否覆盖对象、环境和范围，缺失时才请求授权。
+- **精准测试硬约束（底层已拦截）**：日常改动**严禁运行全量测试**（禁止 `python -m unittest discover`、无参 `python -m unittest`、无参/目录 `pytest`、`node --test` 无参或 `tests/*.test.mjs` 通配符）。单次仅允许运行与当前改动直接相关的具体测试模块或文件（上限 5 个，如 `python -m unittest tests.test_ps_bridge -v` 或 `node --test tests/ps-graph-analyzer.test.mjs`）；底层已通过 `.agents/hooks.json`、`.claude/settings.json`、`tests/__init__.py`、`tests/conftest.py` 强制拦截。仅在 CI 或用户明确授权的全量回归场景下，方可显式设置 `HENJI_ALLOW_FULL_TEST=1` 放行。详情见 [`rules/testing.md`](rules/testing.md)。
 
 ## 节点编写权限与解决顺序
 

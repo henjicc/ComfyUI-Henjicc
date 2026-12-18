@@ -2,6 +2,17 @@
 
 > 读取时机：决定验证范围、验证改动或交付运行结果时。
 
+## 精准测试硬约束（底层已拦截）
+
+- **严禁日常运行全量测试**：禁止无参数/全量发现式的 `python -m unittest discover`、`python -m unittest`、`pytest`、`node --test` 以及 `tests/*.test.mjs`、`tests/` 目录或通配符扫测。
+- **只跑本次改动直接相关的精准测试（单次上限 5 个文件/模块）**：
+  - Python 后端单测：`python -m unittest tests.test_<name> -v`（或 `pytest tests/test_<name>.py`）
+  - 前端扩展单测：`node --test tests/<name>.test.mjs`
+- **底层拦截机制**：
+  - Agent 工具钩子：[`.agents/hooks.json`](../.agents/hooks.json)（Antigravity）与 [`.claude/settings.json`](../.claude/settings.json)（Claude Code）均通过 [`scripts/lib/verify-command-guard.cjs`](../scripts/lib/verify-command-guard.cjs) 在命令执行前直接拒绝全量、目录、通配符或超过 5 个目标的测试命令。
+  - 测试运行器底层守卫：[`tests/__init__.py`](../tests/__init__.py)、[`tests/test_00_guard_full_suite.py`](../tests/test_00_guard_full_suite.py) 与 [`tests/conftest.py`](../tests/conftest.py) 分别拦截 `unittest discover`（含 `-s tests`）和 `pytest` 的全量/目录/通配符运行。
+- **显式放行边界**：仅在 CI 环境（`CI=1` / `CI=true`）或确属 L3 且用户明确要求全量回归时，显式传入 `HENJI_ALLOW_FULL_TEST=1` 放行全量测试（例如 PowerShell：`$env:HENJI_ALLOW_FULL_TEST='1'; python -m unittest discover -s tests -v`）。
+
 ## 按风险选最小充分证据
 
 | 级别 | 行为变化 | 验证范围 |

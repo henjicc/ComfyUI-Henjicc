@@ -1,0 +1,16 @@
+{
+  "henji-verify-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../scripts/hooks/antigravity-pre-tool-guard.cjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

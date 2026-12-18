@@ -1,5 +1,8 @@
 # Development files are kept in GitHub, but not installed with the node pack.
+.agents/
+.claude/
 .github/
 rules/
+scripts/
 tests/
 AGENTS.md
