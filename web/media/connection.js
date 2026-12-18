@@ -2,10 +2,7 @@
 export function connectedProfile(profile, prompt, nodeId, onAdapter) {
     const families = new Set(), pending = [[String(nodeId), 0]], visited = new Set();
     const qwen = new Set(["TextEncodeQwenImage21", "TextEncodeQwenImageEdit", "TextEncodeQwenImageEditPlus"]);
-    const minimaxVideo = new Set(["HenjiccMiniMaxMedia", "HenjiccH3RoleInputs", "MiniMaxH3ReferenceToVideo", "MiniMaxH3ImageToVideo"]);
-    const moss = new Set(["TextEncodeMOSSImageEdit", "MOSSImageControl"]);
-    const sensenova = new Set(["HiDreamO1ReferenceImages", "SenseNovaConditioning"]);
-    let sawRefMultiLatent = false;
+    const minimax = new Set(["HenjiccMiniMaxMedia", "HenjiccH3RoleInputs", "MiniMaxH3ReferenceToVideo", "MiniMaxH3ImageToVideo"]);
     while (pending.length) {
         const [sourceId, slot] = pending.pop(), key = `${sourceId}/${slot}`;
         if (visited.has(key)) continue;
@@ -16,32 +13,15 @@ export function connectedProfile(profile, prompt, nodeId, onAdapter) {
             if (["HenjiccMiniMaxMedia", "HenjiccH3RoleInputs"].includes(node.class_type)) onAdapter?.(node.class_type);
             if (qwen.has(node.class_type)) families.add("qwen");
             else if (node.class_type === "TextEncodeFibo2") families.add("fibo2");
-            else if (node.class_type === "Ideogram46MagicPrompt") families.add("ideogram4");
-            else if (node.class_type === "MiniMaxH3ImageConditioning") families.add("minimax_image");
-            else if (moss.has(node.class_type)) families.add("moss_edit");
-            else if (node.class_type === "TextEncodeMingImageEdit") families.add("ming");
-            else if (node.class_type === "Flux3LayoutPrompt") families.add("flux3");
-            else if (sensenova.has(node.class_type)) families.add("sensenova");
-            else if (minimaxVideo.has(node.class_type)) families.add("minimax");
-            else {
-                if (node.class_type === "ReferenceMultiLatent") sawRefMultiLatent = true;
-                pending.push([id, null]);
-            }
-        }
-    }
-    if (families.size === 0 && sawRefMultiLatent) {
-        const allClasses = new Set(Object.values(prompt).map(node => node?.class_type));
-        if (allClasses.has("Ideogram46MagicPrompt") || allClasses.has("Ideogram4Scheduler")) {
-            families.add("ideogram4");
-        } else if (allClasses.has("Flux3LayoutPrompt")) {
-            families.add("flux3");
+            else if (minimax.has(node.class_type)) families.add("minimax");
+            else pending.push([id, null]);
         }
     }
     if (families.size > 1) throw new Error("同时连接了不同模型，请分别使用超级输入节点");
-    if (families.size === 0) return "general";
-    const [family] = families;
-    if (family === "minimax") return profile === "minimax_frames" ? profile : "minimax_reference";
-    return family;
+    if (families.has("fibo2")) return "fibo2";
+    if (families.has("qwen")) return "qwen";
+    if (families.has("minimax")) return profile === "minimax_frames" ? profile : "minimax_reference";
+    return "general";
 }
 
 export function profilesForNode(profile, prompt, rootGraph, node, onAdapter) {

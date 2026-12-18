@@ -379,44 +379,34 @@ class MediaTests(unittest.TestCase):
             nodes.HenjiccMiniMaxMedia.execute(state, None, None, None, 64, 32, 124, .4)
         self.assertEqual(condition.call_args.args[-2:], (None, None))
 
-    def test_2026_image_profiles_task_mode_and_rgb_reference_strip(self):
+    def test_generic_ref_format_task_mode_and_rgb_reference_strip(self):
         nodes = importlib.import_module("henjicc_media_test.media.media_nodes")
         images_mod = importlib.import_module("henjicc_media_test.image.image_nodes")
 
-        # Ideogram 4.6 + ReferenceMultiLatent disambiguation without conflict
-        ideo_graph = {
-            "refs": {"class_type": "HenjiccQwenReferenceList", "inputs": {"media": ["src", 0]}},
-            "multi": {"class_type": "ReferenceMultiLatent", "inputs": {"images.image0": ["refs", 0]}},
-            "magic": {"class_type": "Ideogram46MagicPrompt", "inputs": {"images.image1": ["refs", 0]}},
+        base = {
+            "version": 1,
+            "profile": "general",
+            "items": [{"id": "a", "path": "a.png"}, {"id": "b", "path": "b.png"}],
+            "prompt": [{"ref": "a"}, " + ", {"ref": "b"}],
+            "task_mode": "edit",
         }
-        state = {"version": 1, "profile": "general", "items": [{"id": "a", "path": "a.png"}, {"id": "b", "path": "b.png"}],
-                 "prompt": [{"ref": "a"}, " + ", {"ref": "b"}], "task_mode": "edit"}
-        parsed = media.parse_media(json.dumps(state), prompt=ideo_graph, node_id="src")
-        self.assertEqual(parsed["profile"], "ideogram4")
-        self.assertEqual(media.compile_prompt(parsed), "<image1> + <image2>")
+        # Generic profile stays model-agnostic and formats references via ref_format
+        for fmt, expected in (
+            ("auto", "<image1> + <image2>"),
+            ("image1", "<image1> + <image2>"),
+            ("image_1", "<image_1> + <image_2>"),
+            ("picture_1", "<Picture 1> + <Picture 2>"),
+            ("ref_image_0", "<ref_image_0> + <ref_image_1>"),
+        ):
+            parsed = media.parse_media(json.dumps({**base, "ref_format": fmt}))
+            self.assertEqual(parsed["profile"], "general")
+            self.assertEqual(media.compile_prompt(parsed), expected)
 
-        # FLUX 3 emits 0-based <ref_image_0>
-        flux3_graph = {
-            "refs": {"class_type": "HenjiccQwenReferenceList", "inputs": {"media": ["src", 0]}},
-            "multi": {"class_type": "ReferenceMultiLatent", "inputs": {"images.image0": ["refs", 0]}},
-            "layout": {"class_type": "Flux3LayoutPrompt", "inputs": {"prompt": "edit"}},
-        }
-        parsed_flux3 = media.parse_media(json.dumps(state), prompt=flux3_graph, node_id="src")
-        self.assertEqual(parsed_flux3["profile"], "flux3")
-        self.assertEqual(media.compile_prompt(parsed_flux3), "<ref_image_0> + <ref_image_1>")
-
-        # MiniMax H3 Image emits <Picture 1>, allows up to 16 images, rejects 17
-        h3_graph = {"cond": {"class_type": "MiniMaxH3ImageConditioning", "inputs": {"images.image_0": ["src", 0]}}}
-        parsed_h3 = media.parse_media(json.dumps(state), prompt=h3_graph, node_id="src")
-        self.assertEqual(parsed_h3["profile"], "minimax_image")
-        self.assertEqual(media.compile_prompt(parsed_h3), "<Picture 1> + <Picture 2>")
-        over_h3 = {**state, "items": [{"id": str(i), "path": "a.png"} for i in range(17)], "prompt": []}
-        with self.assertRaisesRegex(ValueError, "16"):
-            media.parse_media(json.dumps(over_h3), prompt=h3_graph, node_id="src")
-
-        # Invalid task_mode rejected
+        # Invalid task_mode and ref_format rejected
         with self.assertRaisesRegex(ValueError, "task_mode"):
-            media.parse_media(json.dumps({**state, "task_mode": "invalid_mode"}))
+            media.parse_media(json.dumps({**base, "task_mode": "invalid_mode"}))
+        with self.assertRaisesRegex(ValueError, "ref_format"):
+            media.parse_media(json.dumps({**base, "ref_format": "bogus"}))
 
         # output_alpha=False returns clean 3-channel RGB; strip_alpha=True strips 4->3 channels
         Image.new("RGBA", (32, 32), (255, 128, 0, 100)).save(self.root / "rgba.png")

@@ -135,9 +135,4 @@ test("appended primary_image, primary_mask, and has_mask outputs keep indices 5.
     assert.equal(fresh.outputs[2].label, "主图像");
     assert.equal(fresh.outputs[3].label, "主遮罩");
     assert.equal(fresh.outputs[4].label, "含有遮罩");
-
-    // MiniMax H3 Image does NOT expose video-only first_last port
-    const imgOnly = node();
-    syncMediaOutputs(imgOnly, {}, ["minimax_image"], t);
-    assert.deepEqual(names(imgOnly), ["media", "prompt"]);
 });

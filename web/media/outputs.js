@@ -52,7 +52,7 @@ export function syncMediaOutputs(node, data, profiles, t) {
     }
     const all = node.properties.henjiccShowAllPorts === true;
     const visible = new Set(["media", "prompt"]);
-    if (all || profiles.some(profile => profile === "minimax_reference" || profile === "minimax_frames")) visible.add("first_last");
+    if (all || profiles.some(profile => profile.startsWith("minimax"))) visible.add("first_last");
     if (all || (data.preset?.width != null && data.preset?.height != null)) visible.add("preset");
     if (all || profiles.includes("fibo2")) visible.add("has_images");
     if (all) {

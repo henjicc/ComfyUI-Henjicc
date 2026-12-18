@@ -1461,7 +1461,7 @@ function scoreSourceImageCandidate(hits, graph) {
             } else if (/^(?:images\.)?image_?[2-9]\d*$|^ref_image/i.test(field)) {
                 isReference = true;
             }
-        } else if ((cls === "Ideogram46Snapback" || cls === "HenjiccPixelSnapback") && field === "reference") {
+        } else if (cls === "Ideogram46Snapback" && field === "reference") {
             sourceScore = Math.max(sourceScore, 70);
         } else if (cls === "AnimaLLLiteApply" && field === "image") {
             const targetNode = graph?.prompt?.[hit.targetNodeId];
@@ -2319,11 +2319,7 @@ export function analyzeComfyPrompt(prompt, options = {}) {
             }
             if (usesMedia) {
                 const profile = parsedSuperMedia?.profile;
-                const maxRefs = profile === "minimax_image"
-                    ? 16
-                    : (profile === "qwen" || profile === "ideogram4" || profile === "flux3")
-                        ? 10
-                        : 8;
+                const maxRefs = profile === "qwen" ? 10 : profile === "general" ? 16 : 8;
                 inputs.referenceImages = [{
                     nodeId: superLoaderId,
                     field: "media",

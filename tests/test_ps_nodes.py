@@ -581,82 +581,10 @@ class OutputNodeTests(unittest.TestCase):
             self.assertIn("7", node_defs["HenjiccSuperLoader"]["outputs"])
             self.assertIn("HenjiccLayerInput", node_defs)
             self.assertIn("HenjiccOutput", node_defs)
-            self.assertIn("HenjiccPixelSnapback", node_defs)
-            self.assertIn("HenjiccMinMegapixelResize", node_defs)
-            self.assertIn("HenjiccMaskOverlay", node_defs)
+            self.assertNotIn("HenjiccPixelSnapback", node_defs)
+            self.assertNotIn("HenjiccMinMegapixelResize", node_defs)
+            self.assertNotIn("HenjiccMaskOverlay", node_defs)
             self.assertIn("PS", main_locale["nodeCategories"])
-
-
-class WorkflowHelperNodesTests(unittest.TestCase):
-    def test_pixel_snapback_auto_diff_and_mask_only(self):
-        img_nodes = importlib.import_module(f"{PACKAGE_NAME}.image.image_nodes")
-        ref = torch.full((1, 32, 32, 3), 0.2, dtype=torch.float32)
-        edited = ref.clone()
-        # Minor VAE drift everywhere (+0.02) below threshold=0.08, major edit on right half (+0.7)
-        edited += 0.02
-        edited[:, :, 16:, :] = 0.9
-
-        out_img, diff_mask = img_nodes.HenjiccPixelSnapback.execute(
-            edited=edited, reference=ref, threshold=0.08, feather_px=0, mode="auto_diff", enabled=True,
-        ).result
-        # Left half snaps back exactly to ref (0.2); right half keeps edit (0.9)
-        self.assertAlmostEqual(out_img[0, 16, 4, 0].item(), 0.2, places=4)
-        self.assertAlmostEqual(out_img[0, 16, 24, 0].item(), 0.9, places=4)
-        self.assertAlmostEqual(diff_mask[0, 16, 4].item(), 0.0, places=4)
-        self.assertAlmostEqual(diff_mask[0, 16, 24].item(), 1.0, places=4)
-
-        # Disabled bypass returns edited unchanged
-        bypass_img, _ = img_nodes.HenjiccPixelSnapback.execute(
-            edited=edited, reference=ref, enabled=False,
-        ).result
-        torch.testing.assert_close(bypass_img, edited)
-
-        # Mask-only mode strictly respects mask
-        mask = torch.zeros((1, 32, 32), dtype=torch.float32)
-        mask[:, :16, :] = 1.0
-        masked_img, _ = img_nodes.HenjiccPixelSnapback.execute(
-            edited=edited, reference=ref, mask=mask, feather_px=0, mode="mask_only", enabled=True,
-        ).result
-        self.assertAlmostEqual(masked_img[0, 4, 4, 0].item(), 0.22, places=4)
-        self.assertAlmostEqual(masked_img[0, 24, 24, 0].item(), 0.2, places=4)
-
-    def test_min_megapixel_resize_floor_ceiling_and_noop(self):
-        img_nodes = importlib.import_module(f"{PACKAGE_NAME}.image.image_nodes")
-        # 512x512 (~0.26 MP) upscaled to >= 1.0 MP aligned to 32
-        small = torch.zeros((1, 512, 512, 3), dtype=torch.float32)
-        up_img, w, h, resized = img_nodes.HenjiccMinMegapixelResize.execute(
-            image=small, min_megapixels=1.0, max_megapixels=2.2, alignment="32",
-        ).result
-        self.assertTrue(resized)
-        self.assertEqual((w, h), (1024, 1024))
-        self.assertEqual(up_img.shape, (1, 1024, 1024, 3))
-
-        # 1024x1024 already in [1.0, 2.2] and aligned to 32 -> no-op
-        mid = torch.zeros((1, 1024, 1024, 3), dtype=torch.float32)
-        same_img, w2, h2, resized2 = img_nodes.HenjiccMinMegapixelResize.execute(
-            image=mid, min_megapixels=1.0, max_megapixels=2.2, alignment="32",
-        ).result
-        self.assertFalse(resized2)
-        self.assertEqual((w2, h2), (1024, 1024))
-        self.assertIs(same_img, mid)
-
-        with self.assertRaises(ValueError):
-            img_nodes.HenjiccMinMegapixelResize.execute(image=mid, min_megapixels=3.0, max_megapixels=1.0)
-
-    def test_mask_overlay_green_tint_and_validation(self):
-        img_nodes = importlib.import_module(f"{PACKAGE_NAME}.image.image_nodes")
-        base = torch.zeros((1, 16, 16, 3), dtype=torch.float32)
-        mask = torch.zeros((1, 16, 16), dtype=torch.float32)
-        mask[:, :, 8:] = 1.0
-        out = img_nodes.HenjiccMaskOverlay.execute(
-            image=base, mask=mask, color="#00FF00", opacity=0.4, invert_mask=False, enabled=True,
-        ).result[0]
-        self.assertAlmostEqual(out[0, 8, 2, 1].item(), 0.0, places=4)
-        self.assertAlmostEqual(out[0, 8, 12, 1].item(), 0.4, places=4)
-        self.assertAlmostEqual(out[0, 8, 12, 0].item(), 0.0, places=4)
-
-        with self.assertRaises(ValueError):
-            img_nodes.HenjiccMaskOverlay.execute(image=base, mask=mask, color="green")
 
 
 if __name__ == "__main__":

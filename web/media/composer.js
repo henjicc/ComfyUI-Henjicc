@@ -1,7 +1,7 @@
 import { uniqueId } from "../identity.js";
 import { ImagePicker } from "../picker/panel.js";
 import { translator } from "../picker/i18n.js";
-import { kind, parseMedia, profiles, references, referenceMatches, referenceParts, moveMedia, replaceMedia, mediaError } from "./state.js";
+import { kind, parseMedia, profiles, refFormats, references, referenceMatches, referenceParts, moveMedia, replaceMedia, mediaError } from "./state.js";
 import { bindNodeAppearance } from "../node-ui.js";
 import { createAssetCard, icon, iconButton } from "../asset-card.js";
 import { MediaViewer, mediaViewUrl } from "../media-viewer.js";
@@ -70,10 +70,7 @@ export class MediaComposer {
             const graph = this.node.graph.rootGraph ?? this.node.graph;
             const { output } = await (exported ?? this.app.graphToPrompt(graph));
             detectedProfiles = profilesForNode(parseMedia(this.state.value).profile, output, graph, this.node, type => adapters.add(type));
-            const IMAGE_PROFILES = ["qwen", "fibo2", "ideogram4", "minimax_image", "moss_edit", "ming", "flux3", "sensenova"];
-            profile = detectedProfiles.find(value => value === "minimax_reference" || value === "minimax_frames")
-                ?? detectedProfiles.find(value => IMAGE_PROFILES.includes(value))
-                ?? "general";
+            profile = detectedProfiles.find(value => value.startsWith("minimax")) ?? detectedProfiles.find(value => ["qwen", "fibo2"].includes(value)) ?? "general";
         } catch (e) { error = e.message; }
         if (this.disposed || revision !== this.connectionRevision) return;
         const roleOnly = adapters.has("HenjiccH3RoleInputs") && !adapters.has("HenjiccMiniMaxMedia");
@@ -248,15 +245,29 @@ export class MediaComposer {
         detection.append(el("span", this.t(this.detectedProfiles?.length > 1 ? "按实例识别" : "自动识别"), "media-detection-label"));
         if (data.profile === "minimax_reference" && this.roleOnly) {
             detection.append(el("span", this.t("MiniMax 角色替换"), "media-detection-value"));
-        } else if (data.profile === "minimax_reference" || data.profile === "minimax_frames") {
+        } else if (data.profile.startsWith("minimax")) {
             this.modeMenu = new ModeMenu({ themeFrom: this.element, label: this.t("MiniMax 任务"),
-                options: Object.entries(profiles).filter(([value]) => value === "minimax_reference" || value === "minimax_frames").map(([value, name]) => ({ value, label: this.t(name) })),
+                options: Object.entries(profiles).filter(([value]) => value.startsWith("minimax")).map(([value, name]) => ({ value, label: this.t(name) })),
                 value: data.profile, disabled: !!this.busy,
                 onSelect: value => { this.connectedProfile = value; this.change(s => { s.profile = value; }); this.modeMenu.button.focus(); },
             });
             detection.append(this.modeMenu.button);
+        } else if (!this.connectionError && data.profile === "general") {
+            const currentFmt = Object.hasOwn(refFormats, data.ref_format ?? "auto") ? (data.ref_format ?? "auto") : "auto";
+            this.modeMenu = new ModeMenu({ themeFrom: this.element, label: this.t("引用格式"),
+                options: Object.entries(refFormats).map(([value, name]) => ({ value, label: this.t(name) })),
+                value: currentFmt, disabled: !!this.busy,
+                onSelect: value => {
+                    this.change(s => {
+                        if (value === "auto") delete s.ref_format;
+                        else s.ref_format = value;
+                    });
+                    this.modeMenu.button.focus();
+                },
+            });
+            detection.append(this.modeMenu.button);
         } else {
-            const label = this.connectionError ? this.t("无法自动识别") : data.profile !== "general"
+            const label = this.connectionError ? this.t("无法自动识别") : ["qwen", "fibo2"].includes(data.profile)
                 ? `${this.t(profiles[data.profile])} · ${this.t(data.items.some(item => kind(item.path) === "image") ? "图片编辑" : "文生图")}`
                 : this.t("通用素材");
             detection.append(el("span", label, "media-detection-value"));

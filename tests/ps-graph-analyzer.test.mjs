@@ -705,7 +705,7 @@ test("analyzes 2026 models (Ideogram 4.6, MiniMax H3 Image, MOSS Edit, Anima LLL
     const dualPrompt = {
         "1": {
             class_type: "HenjiccSuperLoader",
-            inputs: { media: JSON.stringify({ version: 1, profile: "ideogram4", items: [], prompt: [] }) },
+            inputs: { media: JSON.stringify({ version: 1, profile: "general", items: [], prompt: [] }) },
         },
         "2": { class_type: "ComfySwitchNode", inputs: { switch: ["1", 2], on_true: ["3", 0], on_false: ["4", 0] } },
         "2b": { class_type: "HenjiccQwenReferenceList", inputs: { media: ["1", 0], reference_megapixels: 1.0, alignment: "32" } },
@@ -720,7 +720,7 @@ test("analyzes 2026 models (Ideogram 4.6, MiniMax H3 Image, MOSS Edit, Anima LLL
     assert.deepEqual(dualPkg.supportedModes, ["edit", "generate"]);
     assert.equal(dualPkg.binding.inputs.size.multipleOf, 32);
     assert.deepEqual(dualPkg.binding.inputs.negativePrompt, { nodeId: "5", field: "negative_prompt" });
-    assert.equal(dualPkg.binding.inputs.referenceImages[0].maxCount, 10);
+    assert.equal(dualPkg.binding.inputs.referenceImages[0].maxCount, 16);
 
     // 3. MOSS Edit positive & negative separation + ModelPatchLoader & LoadLoraModel extraction
     const mossPrompt = {

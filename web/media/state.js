@@ -1,28 +1,10 @@
-export const profiles = {
-    general: "通用素材",
-    qwen: "千问图片",
-    fibo2: "Fibo 2.0",
-    ideogram4: "Ideogram 4.6",
-    minimax_image: "MiniMax H3 图片",
-    moss_edit: "MOSS-Image",
-    ming: "Ming-Image",
-    flux3: "FLUX 3",
-    sensenova: "SenseNova U1.6",
-    minimax_reference: "MiniMax H3 参考生视频",
-    minimax_frames: "MiniMax H3 首尾帧",
+export const profiles = { general: "通用素材", qwen: "千问图片", fibo2: "Fibo 2.0", minimax_reference: "MiniMax H3 参考生视频", minimax_frames: "MiniMax H3 首尾帧" };
+export const refFormats = {
+    auto: "通用素材 (<image1>)",
+    image_1: "通用素材 (<image_1>)",
+    picture_1: "通用素材 (<Picture 1>)",
+    ref_image_0: "通用素材 (<ref_image_0>)",
 };
-
-export const IMAGE_ONLY_PROFILES = [
-    "qwen",
-    "fibo2",
-    "ideogram4",
-    "minimax_image",
-    "moss_edit",
-    "ming",
-    "flux3",
-    "sensenova",
-    "minimax_frames",
-];
 
 // Resolve only existing per-kind ordinals; persisted references keep stable IDs.
 export function referenceMatches(text, refs) {
@@ -99,12 +81,8 @@ export function mediaError(state) {
     const counts = { image: 0, video: 0, audio: 0 };
     for (const item of state.items) counts[kind(item.path)]++;
     if (state.items.length > 24) return "最多添加 24 个素材";
-    if (IMAGE_ONLY_PROFILES.includes(state.profile) && (counts.video || counts.audio)) return "当前模式只能使用图片";
+    if (["qwen", "fibo2", "minimax_frames"].includes(state.profile) && (counts.video || counts.audio)) return "当前模式只能使用图片";
     if (state.profile === "qwen" && counts.image > 10) return "千问最多使用 10 张参考图";
-    if (state.profile === "ideogram4" && counts.image > 10) return "Ideogram 4.6 最多使用 10 张参考图";
-    if (state.profile === "flux3" && counts.image > 10) return "FLUX 3 最多使用 10 张参考图";
-    if (state.profile === "minimax_image" && counts.image > 16) return "MiniMax H3 图片最多使用 16 张参考图";
-    if (["moss_edit", "ming", "sensenova"].includes(state.profile) && counts.image > 8) return "当前模型最多使用 8 张参考图";
     if (state.profile === "minimax_frames" && counts.image > 2) return "首尾帧模式最多使用 2 张图片";
     if (state.profile === "minimax_reference" && (counts.image > 9 || counts.video > 3 || counts.audio > 3 || state.items.length > 12)) return "MiniMax 参考素材超过上限";
     for (const part of state.prompt) if (typeof part !== "string") {
