@@ -835,6 +835,40 @@ class TestPsBridgeRoutes(unittest.IsolatedAsyncioTestCase):
         r_bad = await self.client.post("/henjicc/ps/preflight", json={"wrong": True})
         self.assertEqual(r_bad.status, 400)
 
+        # Missing model should expose ranked availableOptions from the loader
+        ranked = preflight_mod.run_preflight(
+            {
+                "nodeClasses": ["UNETLoader"],
+                "modelRefs": [
+                    {
+                        "classType": "UNETLoader",
+                        "field": "unet_name",
+                        "value": "krea2_turbo_int8_convrot.safetensors",
+                    }
+                ],
+            },
+            object_info_provider={
+                "UNETLoader": {
+                    "input": {
+                        "required": {
+                            "unet_name": [
+                                [
+                                    "unrelated_sdxl.safetensors",
+                                    "sub/krea2_turbo_fp8_e4m3fn.safetensors",
+                                    "anima_base_v1.safetensors",
+                                ]
+                            ]
+                        }
+                    }
+                }
+            },
+        )
+        self.assertFalse(ranked["ok"])
+        self.assertEqual(len(ranked["missingModels"]), 1)
+        opts = ranked["missingModels"][0]["availableOptions"]
+        self.assertEqual(opts[0], "sub/krea2_turbo_fp8_e4m3fn.safetensors")
+        self.assertEqual(len(opts), 3)
+
     async def test_output_route_png_and_raw_and_errors(self):
         temp_img = self.temp_dir / "preview.png"
         Image.new("RGBA", (3, 2), (11, 22, 33, 240)).save(temp_img, format="PNG")

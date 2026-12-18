@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+import re
 from typing import Any
+
+_MODEL_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_GENERIC_MODEL_TOKENS = frozenset({"safetensors", "ckpt", "pt", "pth", "bin", "gguf", "onnx", "model"})
+_MAX_AVAILABLE_OPTIONS = 50
 
 
 def _extract_combo_options_from_v1_inputs(input_types: Any) -> dict[str, list[str]]:
@@ -118,6 +123,41 @@ def _normalize_sep(path_value: str) -> str:
 
 def _basename(path_value: str) -> str:
     return _normalize_sep(path_value).rsplit("/", 1)[-1]
+
+
+def _model_tokens(path_value: str) -> list[str]:
+    base = _basename(path_value).lower()
+    return [tok for tok in _MODEL_TOKEN_RE.findall(base) if tok not in _GENERIC_MODEL_TOKENS]
+
+
+def _rank_model_options(
+    requested: str,
+    options: list[str],
+    limit: int = _MAX_AVAILABLE_OPTIONS,
+) -> list[str]:
+    """Sort available loader options by token similarity to `requested` for UI re-binding."""
+    req_tokens = _model_tokens(requested)
+    req_set = set(req_tokens)
+    lead_token = req_tokens[0] if req_tokens else ""
+    req_ext = _basename(requested).lower().rsplit(".", 1)[-1] if "." in _basename(requested) else ""
+
+    deduped = list(dict.fromkeys(opt for opt in options if isinstance(opt, str) and opt))
+
+    def _score(opt: str) -> tuple[int, str]:
+        opt_tokens = _model_tokens(opt)
+        opt_set = set(opt_tokens)
+        overlap = len(req_set & opt_set)
+        score = overlap * 10
+        if lead_token and lead_token in opt_set:
+            score += 20
+        opt_base = _basename(opt).lower()
+        opt_ext = opt_base.rsplit(".", 1)[-1] if "." in opt_base else ""
+        if req_ext and opt_ext == req_ext:
+            score += 2
+        return (-score, opt.lower())
+
+    deduped.sort(key=_score)
+    return deduped[:limit]
 
 
 def _resolve_model_option(value: str, options: list[str]) -> tuple[bool, str | None]:
@@ -241,6 +281,7 @@ def run_preflight(
                         "field": field,
                         "requested": value,
                         "normalizedMatch": None,
+                        "availableOptions": _rank_model_options(value, options),
                     }
                 )
 
