@@ -18,7 +18,31 @@ from ..image.generation_presets import number
 VIDEO = {".mp4", ".mov", ".webm", ".mkv"}
 AUDIO = {".wav", ".mp3", ".flac", ".ogg", ".m4a"}
 MEDIA_EXTENSIONS = EXTENSIONS | VIDEO | AUDIO
-PROFILES = {"general", "qwen", "fibo2", "minimax_reference", "minimax_frames"}
+PROFILES = {
+    "general",
+    "qwen",
+    "fibo2",
+    "ideogram4",
+    "minimax_image",
+    "moss_edit",
+    "ming",
+    "flux3",
+    "sensenova",
+    "minimax_reference",
+    "minimax_frames",
+}
+IMAGE_ONLY_PROFILES = {
+    "qwen",
+    "fibo2",
+    "ideogram4",
+    "minimax_image",
+    "moss_edit",
+    "ming",
+    "flux3",
+    "sensenova",
+    "minimax_frames",
+}
+TASK_MODES = {"auto", "generate", "edit", "erase"}
 EMPTY_MEDIA = '{"version":1,"profile":"general","items":[],"prompt":[]}'
 MAX_FILE_BYTES = 512 * 1024 * 1024
 MAX_VIDEO_PIXELS = 192 * 1024 * 1024
@@ -30,11 +54,13 @@ SUPER_OUTPUT_NAMES = (
     "preset",
     "primary_image",
     "primary_mask",
+    "has_mask",
 )
 _SUPER_OUTPUT_ALIASES = {
     "Preset size": "preset",
     "Primary image": "primary_image",
     "Primary mask": "primary_mask",
+    "Has mask": "has_mask",
 }
 
 
@@ -55,7 +81,10 @@ def connected_profile(profile, prompt, node_id):
     families = set()
     pending, visited = [(str(node_id), 0)], set()
     qwen = {"TextEncodeQwenImage21", "TextEncodeQwenImageEdit", "TextEncodeQwenImageEditPlus"}
-    minimax = {"HenjiccMiniMaxMedia", "HenjiccH3RoleInputs", "MiniMaxH3ReferenceToVideo", "MiniMaxH3ImageToVideo"}
+    minimax_video = {"HenjiccMiniMaxMedia", "HenjiccH3RoleInputs", "MiniMaxH3ReferenceToVideo", "MiniMaxH3ImageToVideo"}
+    moss = {"TextEncodeMOSSImageEdit", "MOSSImageControl"}
+    sensenova = {"HiDreamO1ReferenceImages", "SenseNovaConditioning"}
+    saw_ref_multi_latent = False
     while pending:
         source, slot = pending.pop()
         if (source, slot) in visited:
@@ -72,19 +101,38 @@ def connected_profile(profile, prompt, node_id):
                 families.add("qwen")
             elif kind == "TextEncodeFibo2":
                 families.add("fibo2")
-            elif kind in minimax:
+            elif kind == "Ideogram46MagicPrompt":
+                families.add("ideogram4")
+            elif kind == "MiniMaxH3ImageConditioning":
+                families.add("minimax_image")
+            elif kind in moss:
+                families.add("moss_edit")
+            elif kind == "TextEncodeMingImageEdit":
+                families.add("ming")
+            elif kind == "Flux3LayoutPrompt":
+                families.add("flux3")
+            elif kind in sensenova:
+                families.add("sensenova")
+            elif kind in minimax_video:
                 families.add("minimax")
             else:
+                if kind == "ReferenceMultiLatent":
+                    saw_ref_multi_latent = True
                 pending.append((str(consumer_id), None))
+    if not families and saw_ref_multi_latent:
+        all_classes = {n.get("class_type") for n in prompt.values() if isinstance(n, dict)}
+        if "Ideogram46MagicPrompt" in all_classes or "Ideogram4Scheduler" in all_classes:
+            families.add("ideogram4")
+        elif "Flux3LayoutPrompt" in all_classes:
+            families.add("flux3")
     if len(families) > 1:
         fail("同时连接了不同模型，请分别使用超级输入节点", "Different model families are both connected; use separate Super Input nodes")
-    if "fibo2" in families:
-        return "fibo2"
-    if "qwen" in families:
-        return "qwen"
-    if "minimax" in families:
+    if not families:
+        return "general"
+    family = next(iter(families))
+    if family == "minimax":
         return "minimax_frames" if profile == "minimax_frames" else "minimax_reference"
-    return "general"
+    return family
 
 
 def normalize_media_outputs(prompt):
@@ -207,6 +255,9 @@ def parse_media(value, *, prompt=None, node_id=None):
             fail("遮罩必须使用受支持的图片格式", "Mask must use a supported image format")
     if type(state.get("invert_mask", False)) is not bool:
         fail("反转遮罩参数必须为布尔值", "invert_mask must be a boolean")
+    task_mode = state.get("task_mode")
+    if task_mode is not None and (not isinstance(task_mode, str) or task_mode not in TASK_MODES):
+        fail("任务模式参数无效", "Invalid task_mode")
     counts = {"image": 0, "video": 0, "audio": 0}
     for item in state["items"]:
         if (not isinstance(item, dict) or not isinstance(item.get("id"), str) or not 1 <= len(item["id"]) <= 100
@@ -224,10 +275,18 @@ def parse_media(value, *, prompt=None, node_id=None):
         if part["ref"] not in ids:
             fail("提示词引用的素材已删除，请移除该引用", "A referenced asset was removed; remove its prompt reference")
     profile = state["profile"] = connected_profile(state["profile"], prompt, node_id)
-    if profile in {"qwen", "fibo2", "minimax_frames"} and (counts["video"] or counts["audio"]):
+    if profile in IMAGE_ONLY_PROFILES and (counts["video"] or counts["audio"]):
         fail("当前模式只能使用图片", "This mode accepts images only")
     if profile == "qwen" and counts["image"] > 10:
         fail("千问最多使用 10 张参考图", "Qwen supports up to 10 reference images")
+    if profile == "ideogram4" and counts["image"] > 10:
+        fail("Ideogram 4.6 最多使用 10 张参考图", "Ideogram 4.6 supports up to 10 reference images")
+    if profile == "flux3" and counts["image"] > 10:
+        fail("FLUX 3 最多使用 10 张参考图", "FLUX 3 supports up to 10 reference images")
+    if profile == "minimax_image" and counts["image"] > 16:
+        fail("MiniMax H3 图片最多使用 16 张参考图", "MiniMax H3 Image supports up to 16 reference images")
+    if profile in {"moss_edit", "ming", "sensenova"} and counts["image"] > 8:
+        fail("当前模型最多使用 8 张参考图", "This model supports up to 8 reference images")
     if profile == "minimax_frames" and counts["image"] > 2:
         fail("首尾帧模式最多使用 2 张图片", "First/last frame mode supports up to 2 images")
     if profile == "minimax_reference" and (counts["image"] > 9 or counts["video"] > 3 or counts["audio"] > 3 or sum(counts.values()) > 12):
@@ -258,9 +317,12 @@ def reference_labels(state):
                 continue
             counts[kind] += 1
             name = {"image": "Picture", "video": "Video", "audio": "Audio"}[kind]
-            labels[(item["id"], "main")] = (f"<{name} {counts[kind]}>" if minimax else
-                                          f"<image_{counts[kind]}>" if state["profile"] == "fibo2" and kind == "image" else
-                                          f"<{kind}{counts[kind]}>")
+            labels[(item["id"], "main")] = (
+                f"<{name} {counts[kind]}>" if minimax else
+                f"<image_{counts[kind]}>" if state["profile"] == "fibo2" and kind == "image" else
+                f"<ref_image_{counts[kind] - 1}>" if state["profile"] == "flux3" and kind == "image" else
+                f"<{kind}{counts[kind]}>"
+            )
             if kind == "video" and item.get("soundtrack"):
                 counts["audio"] += 1
                 labels[(item["id"], "audio")] = f"<Audio {counts['audio']}>" if minimax else f"<audio{counts['audio']}>"

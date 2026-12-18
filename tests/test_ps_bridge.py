@@ -762,21 +762,32 @@ class TestPsBridgeRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await r_empty.json(), {"workflows": []})
 
         wf = _sample_workflow("wf_demo")
+        wf["supportedModes"] = ["edit", "generate"]
         r_save = await self.client.post("/henjicc/ps/workflows", json=wf)
         self.assertEqual(r_save.status, 200)
         saved = await r_save.json()
         self.assertEqual(saved["id"], "wf_demo")
         self.assertEqual(saved["revision"], 1)
+        self.assertEqual(saved["supportedModes"], ["edit", "generate"])
 
         r_list = await self.client.get("/henjicc/ps/workflows")
         self.assertEqual(r_list.status, 200)
         items = (await r_list.json())["workflows"]
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["id"], "wf_demo")
+        self.assertEqual(items[0]["supportedModes"], ["edit", "generate"])
 
         r_get = await self.client.get("/henjicc/ps/workflows/wf_demo")
         self.assertEqual(r_get.status, 200)
-        self.assertEqual((await r_get.json())["name"], "Test Edit Workflow")
+        fetched = await r_get.json()
+        self.assertEqual(fetched["name"], "Test Edit Workflow")
+        self.assertEqual(fetched["supportedModes"], ["edit", "generate"])
+
+        # Invalid supportedModes rejected with 400
+        bad_modes = _sample_workflow("wf_bad_modes")
+        bad_modes["supportedModes"] = ["edit", "bogus"]
+        r_bad = await self.client.post("/henjicc/ps/workflows", json=bad_modes)
+        self.assertEqual(r_bad.status, 400)
 
         # Revision bump on overwrite
         r_save2 = await self.client.post("/henjicc/ps/workflows", json=wf)

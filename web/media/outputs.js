@@ -8,12 +8,14 @@ export const SUPER_OUTPUTS = [
     ["preset", "HENJICC_PRESET", "预设尺寸", "Preset size"],
     ["primary_image", "IMAGE", "主图像", "Primary image"],
     ["primary_mask", "MASK", "主遮罩", "Primary mask"],
+    ["has_mask", "BOOLEAN", "含有遮罩", "Has mask"],
 ];
 
 const OUTPUT_ALIASES = {
     "Preset size": "preset",
     "Primary image": "primary_image",
     "Primary mask": "primary_mask",
+    "Has mask": "has_mask",
 };
 
 // V3 exposes output display_name as the initial LiteGraph slot name.
@@ -50,12 +52,13 @@ export function syncMediaOutputs(node, data, profiles, t) {
     }
     const all = node.properties.henjiccShowAllPorts === true;
     const visible = new Set(["media", "prompt"]);
-    if (all || profiles.some(profile => profile.startsWith("minimax"))) visible.add("first_last");
+    if (all || profiles.some(profile => profile === "minimax_reference" || profile === "minimax_frames")) visible.add("first_last");
     if (all || (data.preset?.width != null && data.preset?.height != null)) visible.add("preset");
     if (all || profiles.includes("fibo2")) visible.add("has_images");
     if (all) {
         visible.add("primary_image");
         visible.add("primary_mask");
+        visible.add("has_mask");
     }
     for (let index = node.outputs.length - 1; index >= 2; index--) {
         const output = node.outputs[index];

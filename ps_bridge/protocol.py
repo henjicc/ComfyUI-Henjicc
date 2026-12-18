@@ -121,6 +121,18 @@ def validate_workflow_package(data: Any) -> dict[str, Any]:
     if category not in WORKFLOW_CATEGORIES:
         raise ValueError(f"不支持的工作流分类: {category}")
 
+    raw_supported_modes = data.get("supportedModes")
+    supported_modes: list[str] | None = None
+    if raw_supported_modes is not None:
+        if (
+            not isinstance(raw_supported_modes, list)
+            or not all(isinstance(mode, str) and mode in WORKFLOW_CATEGORIES for mode in raw_supported_modes)
+        ):
+            raise ValueError("supportedModes 必须是由合法工作流分类组成的数组")
+        deduped_modes = list(dict.fromkeys(raw_supported_modes))
+        if deduped_modes:
+            supported_modes = deduped_modes
+
     binding_source = data.get("bindingSource", "auto")
     if binding_source not in BINDING_SOURCES:
         raise ValueError(f"不支持的绑定来源: {binding_source}")
@@ -189,7 +201,7 @@ def validate_workflow_package(data: Any) -> dict[str, Any]:
         raise ValueError("updatedAt 必须是非空时间字符串")
 
     computed_hash = canonical_content_hash(prompt, binding)
-    return {
+    pkg: dict[str, Any] = {
         "schemaVersion": PROTOCOL_VERSION,
         "id": workflow_id,
         "name": name.strip(),
@@ -206,10 +218,13 @@ def validate_workflow_package(data: Any) -> dict[str, Any]:
             "modelRefs": model_refs,
         },
     }
+    if supported_modes is not None:
+        pkg["supportedModes"] = supported_modes
+    return pkg
 
 
 def workflow_summary(pkg: dict[str, Any]) -> dict[str, Any]:
-    return {
+    summary: dict[str, Any] = {
         "id": pkg["id"],
         "name": pkg["name"],
         "revision": pkg["revision"],
@@ -218,3 +233,6 @@ def workflow_summary(pkg: dict[str, Any]) -> dict[str, Any]:
         "category": pkg["category"],
         "bindingSource": pkg["bindingSource"],
     }
+    if isinstance(pkg.get("supportedModes"), list) and pkg["supportedModes"]:
+        summary["supportedModes"] = list(pkg["supportedModes"])
+    return summary

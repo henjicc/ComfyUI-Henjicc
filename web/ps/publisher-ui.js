@@ -27,6 +27,7 @@ const ENGLISH_MESSAGES = {
     "放大": "Upscale",
     "工具": "Tool",
     "局部重绘裁切回贴": "Crop & Stitch",
+    "同时支持生成与编辑": "Support Generate & Edit",
     "已识别输入与输出": "Detected Inputs & Outputs",
     "暴露给 PS 的参数": "Exposed Parameters",
     "暂无暴露参数": "No exposed parameters",
@@ -515,6 +516,23 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
         catField.append(catSelect);
         body.append(catField);
 
+        if (pkg.category === "edit" || pkg.category === "generate") {
+            const dualRow = el("label", "ps-checkbox-row");
+            const dualCheckbox = document.createElement("input");
+            dualCheckbox.type = "checkbox";
+            const modes = pkg.supportedModes ?? [pkg.category];
+            dualCheckbox.checked = modes.includes("edit") && modes.includes("generate");
+            dualCheckbox.addEventListener("change", () => {
+                const nextModes = dualCheckbox.checked
+                    ? (pkg.category === "generate" ? ["generate", "edit"] : ["edit", "generate"])
+                    : [pkg.category];
+                mutateGraphOverrides(app, null, { supportedModes: nextModes });
+                void refreshDraft();
+            });
+            dualRow.append(dualCheckbox, el("span", "", t("同时支持生成与编辑")));
+            body.append(dualRow);
+        }
+
         // Detected inputs / outputs summary pills
         const summaryBlock = el("div", "ps-field");
         summaryBlock.append(el("span", "ps-field-label", t("已识别输入与输出")));
@@ -608,7 +626,10 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
             if (isActive) {
                 badges.append(el("span", "ps-pill ps-pill-accent", t("当前")));
             }
-            badges.append(el("span", "ps-pill", t(CATEGORY_LABELS[item.category] ?? item.category)));
+            const cardModes = Array.isArray(item.supportedModes) && item.supportedModes.length > 1
+                ? item.supportedModes.map(m => t(CATEGORY_LABELS[m] ?? m)).join(" / ")
+                : t(CATEGORY_LABELS[item.category] ?? item.category);
+            badges.append(el("span", "ps-pill", cardModes));
             badges.append(el("span", "ps-pill", `v${item.revision ?? 1}`));
             top.append(badges);
             card.append(top);

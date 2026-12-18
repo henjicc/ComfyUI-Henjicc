@@ -133,3 +133,46 @@ test("switching modes retains unsupported media and reports it instead of droppi
     state.items[0].soundtrack = true;
     assert.equal(mediaError(state), "");
 });
+
+test("2026 image model profiles detect cleanly, disambiguate ReferenceMultiLatent, and bind 0-based flux3 refs", () => {
+    const ideoGraph = {
+        refs: { class_type: "HenjiccQwenReferenceList", inputs: { media: ["src", 0] } },
+        multi: { class_type: "ReferenceMultiLatent", inputs: { "images.image0": ["refs", 0] } },
+        magic: { class_type: "Ideogram46MagicPrompt", inputs: { "images.image1": ["refs", 0] } },
+    };
+    assert.equal(connectedProfile("general", ideoGraph, "src"), "ideogram4");
+
+    const flux3Graph = {
+        refs: { class_type: "HenjiccQwenReferenceList", inputs: { media: ["src", 0] } },
+        multi: { class_type: "ReferenceMultiLatent", inputs: { "images.image0": ["refs", 0] } },
+        layout: { class_type: "Flux3LayoutPrompt", inputs: { prompt: "In <ref_image_0>" } },
+    };
+    assert.equal(connectedProfile("general", flux3Graph, "src"), "flux3");
+
+    assert.equal(
+        connectedProfile("general", { h3: { class_type: "MiniMaxH3ImageConditioning", inputs: { "images.image_0": ["src", 0] } } }, "src"),
+        "minimax_image",
+    );
+    assert.equal(
+        connectedProfile("general", { moss: { class_type: "TextEncodeMOSSImageEdit", inputs: { "images.image_0": ["src", 0] } } }, "src"),
+        "moss_edit",
+    );
+    assert.equal(
+        connectedProfile("general", { ming: { class_type: "TextEncodeMingImageEdit", inputs: { "images.image_1": ["src", 0] } } }, "src"),
+        "ming",
+    );
+    assert.equal(
+        connectedProfile("general", { sn: { class_type: "HiDreamO1ReferenceImages", inputs: { "images.image_1": ["src", 0] } } }, "src"),
+        "sensenova",
+    );
+
+    const fluxState = parseMedia(JSON.stringify({
+        version: 1,
+        profile: "flux3",
+        items: [{ id: "img0", path: "a.png" }, { id: "img1", path: "b.png" }],
+        prompt: ["In <ref_image_0>, apply style from <ref_image_1>"],
+    }));
+    assert.deepEqual(fluxState.prompt.filter(p => typeof p === "object").map(p => p.ref), ["img0", "img1"]);
+    assert.equal(mediaError({ version: 1, profile: "minimax_image", items: Array.from({ length: 17 }, (_, i) => ({ id: String(i), path: "a.png" })), prompt: [] }), "MiniMax H3 图片最多使用 16 张参考图");
+    assert.equal(mediaError({ version: 1, profile: "moss_edit", items: Array.from({ length: 9 }, (_, i) => ({ id: String(i), path: "a.png" })), prompt: [] }), "当前模型最多使用 8 张参考图");
+});

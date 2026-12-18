@@ -36,15 +36,15 @@ class SuperLoaderUpgradeTests(unittest.TestCase):
     def test_super_loader_schema_appends_primary_image_and_mask(self):
         self.assertEqual(
             media.SUPER_OUTPUT_NAMES,
-            ("media", "prompt", "has_images", "first_last", "preset", "primary_image", "primary_mask"),
+            ("media", "prompt", "has_images", "first_last", "preset", "primary_image", "primary_mask", "has_mask"),
         )
         schema = media_nodes.HenjiccSuperLoader.GET_SCHEMA()
         info = media_nodes.HenjiccSuperLoader.GET_NODE_INFO_V1()
         json.dumps(info)
-        self.assertEqual(len(schema.outputs), 7)
+        self.assertEqual(len(schema.outputs), 8)
         self.assertEqual(info["output"][:5], ["HENJICC_MEDIA", "STRING", "BOOLEAN", "BOOLEAN", "HENJICC_PRESET"])
-        self.assertEqual(info["output"][5:], ["IMAGE", "MASK"])
-        self.assertEqual(info["output_name"][5:], ["Primary image", "Primary mask"])
+        self.assertEqual(info["output"][5:], ["IMAGE", "MASK", "BOOLEAN"])
+        self.assertEqual(info["output_name"][5:], ["Primary image", "Primary mask", "Has mask"])
 
     def test_super_loader_empty_state_returns_valid_zero_tensors(self):
         value = media.EMPTY_MEDIA
@@ -52,7 +52,7 @@ class SuperLoaderUpgradeTests(unittest.TestCase):
         with patch.object(media_nodes.HenjiccSuperLoader, "hidden", hidden), \
                 patch.object(media_nodes.folder_paths, "get_input_directory", return_value=str(self.root)):
             result = media_nodes.HenjiccSuperLoader.execute(value).result
-        self.assertEqual(len(result), 7)
+        self.assertEqual(len(result), 8)
         self.assertEqual(result[1], "")
         self.assertFalse(result[2])
         self.assertFalse(result[3])
@@ -63,6 +63,7 @@ class SuperLoaderUpgradeTests(unittest.TestCase):
         self.assertEqual(result[6].shape, (1, 64, 64))
         self.assertEqual(result[6].dtype, torch.float32)
         self.assertTrue(torch.equal(result[6], torch.zeros((1, 64, 64), dtype=torch.float32)))
+        self.assertFalse(result[7])
 
     def test_super_loader_primary_image_alpha_mask_and_invert(self):
         Image.new("RGBA", (40, 24), (255, 0, 0, 128)).save(self.root / "hero.png")
@@ -110,6 +111,7 @@ class SuperLoaderUpgradeTests(unittest.TestCase):
             result = media_nodes.HenjiccSuperLoader.execute(value).result
             self.assertEqual(result[5].shape, (1, 32, 48, 3))
             self.assertEqual(result[6].shape, (1, 32, 48))
+            self.assertTrue(result[7])
             self.assertGreater(result[6][0, 16, 4].item(), 0.99)
             self.assertLess(result[6][0, 16, 44].item(), 0.01)
 
@@ -576,9 +578,85 @@ class OutputNodeTests(unittest.TestCase):
             main_locale = json.loads((ROOT_DIR / "locales" / lang / "main.json").read_text(encoding="utf-8"))
             self.assertIn("5", node_defs["HenjiccSuperLoader"]["outputs"])
             self.assertIn("6", node_defs["HenjiccSuperLoader"]["outputs"])
+            self.assertIn("7", node_defs["HenjiccSuperLoader"]["outputs"])
             self.assertIn("HenjiccLayerInput", node_defs)
             self.assertIn("HenjiccOutput", node_defs)
+            self.assertIn("HenjiccPixelSnapback", node_defs)
+            self.assertIn("HenjiccMinMegapixelResize", node_defs)
+            self.assertIn("HenjiccMaskOverlay", node_defs)
             self.assertIn("PS", main_locale["nodeCategories"])
+
+
+class WorkflowHelperNodesTests(unittest.TestCase):
+    def test_pixel_snapback_auto_diff_and_mask_only(self):
+        img_nodes = importlib.import_module(f"{PACKAGE_NAME}.image.image_nodes")
+        ref = torch.full((1, 32, 32, 3), 0.2, dtype=torch.float32)
+        edited = ref.clone()
+        # Minor VAE drift everywhere (+0.02) below threshold=0.08, major edit on right half (+0.7)
+        edited += 0.02
+        edited[:, :, 16:, :] = 0.9
+
+        out_img, diff_mask = img_nodes.HenjiccPixelSnapback.execute(
+            edited=edited, reference=ref, threshold=0.08, feather_px=0, mode="auto_diff", enabled=True,
+        ).result
+        # Left half snaps back exactly to ref (0.2); right half keeps edit (0.9)
+        self.assertAlmostEqual(out_img[0, 16, 4, 0].item(), 0.2, places=4)
+        self.assertAlmostEqual(out_img[0, 16, 24, 0].item(), 0.9, places=4)
+        self.assertAlmostEqual(diff_mask[0, 16, 4].item(), 0.0, places=4)
+        self.assertAlmostEqual(diff_mask[0, 16, 24].item(), 1.0, places=4)
+
+        # Disabled bypass returns edited unchanged
+        bypass_img, _ = img_nodes.HenjiccPixelSnapback.execute(
+            edited=edited, reference=ref, enabled=False,
+        ).result
+        torch.testing.assert_close(bypass_img, edited)
+
+        # Mask-only mode strictly respects mask
+        mask = torch.zeros((1, 32, 32), dtype=torch.float32)
+        mask[:, :16, :] = 1.0
+        masked_img, _ = img_nodes.HenjiccPixelSnapback.execute(
+            edited=edited, reference=ref, mask=mask, feather_px=0, mode="mask_only", enabled=True,
+        ).result
+        self.assertAlmostEqual(masked_img[0, 4, 4, 0].item(), 0.22, places=4)
+        self.assertAlmostEqual(masked_img[0, 24, 24, 0].item(), 0.2, places=4)
+
+    def test_min_megapixel_resize_floor_ceiling_and_noop(self):
+        img_nodes = importlib.import_module(f"{PACKAGE_NAME}.image.image_nodes")
+        # 512x512 (~0.26 MP) upscaled to >= 1.0 MP aligned to 32
+        small = torch.zeros((1, 512, 512, 3), dtype=torch.float32)
+        up_img, w, h, resized = img_nodes.HenjiccMinMegapixelResize.execute(
+            image=small, min_megapixels=1.0, max_megapixels=2.2, alignment="32",
+        ).result
+        self.assertTrue(resized)
+        self.assertEqual((w, h), (1024, 1024))
+        self.assertEqual(up_img.shape, (1, 1024, 1024, 3))
+
+        # 1024x1024 already in [1.0, 2.2] and aligned to 32 -> no-op
+        mid = torch.zeros((1, 1024, 1024, 3), dtype=torch.float32)
+        same_img, w2, h2, resized2 = img_nodes.HenjiccMinMegapixelResize.execute(
+            image=mid, min_megapixels=1.0, max_megapixels=2.2, alignment="32",
+        ).result
+        self.assertFalse(resized2)
+        self.assertEqual((w2, h2), (1024, 1024))
+        self.assertIs(same_img, mid)
+
+        with self.assertRaises(ValueError):
+            img_nodes.HenjiccMinMegapixelResize.execute(image=mid, min_megapixels=3.0, max_megapixels=1.0)
+
+    def test_mask_overlay_green_tint_and_validation(self):
+        img_nodes = importlib.import_module(f"{PACKAGE_NAME}.image.image_nodes")
+        base = torch.zeros((1, 16, 16, 3), dtype=torch.float32)
+        mask = torch.zeros((1, 16, 16), dtype=torch.float32)
+        mask[:, :, 8:] = 1.0
+        out = img_nodes.HenjiccMaskOverlay.execute(
+            image=base, mask=mask, color="#00FF00", opacity=0.4, invert_mask=False, enabled=True,
+        ).result[0]
+        self.assertAlmostEqual(out[0, 8, 2, 1].item(), 0.0, places=4)
+        self.assertAlmostEqual(out[0, 8, 12, 1].item(), 0.4, places=4)
+        self.assertAlmostEqual(out[0, 8, 12, 0].item(), 0.0, places=4)
+
+        with self.assertRaises(ValueError):
+            img_nodes.HenjiccMaskOverlay.execute(image=base, mask=mask, color="green")
 
 
 if __name__ == "__main__":

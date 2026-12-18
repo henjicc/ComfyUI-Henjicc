@@ -674,3 +674,72 @@ test("assessPsCompatibility blocks video, audio, 3D, and no-output workflows whi
     assert.equal(assessPsCompatibility(buildSdxlInpaintPrompt()).compatible, true);
     assert.equal(assessPsCompatibility(buildQwenContractPrompt()).compatible, true);
 });
+
+test("analyzes 2026 models (Ideogram 4.6, MiniMax H3 Image, MOSS Edit, Anima LLLite, Qwen 2.1) and dual-mode SuperLoader switches", () => {
+    // 1. Ideogram 4.6 edit with MagicPrompt + ComfySwitchNode + ReferenceMultiLatent + Snapback
+    const ideoPrompt = {
+        "1": { class_type: "LoadImage", inputs: { image: "src.png" } },
+        "2": { class_type: "LoadImage", inputs: { image: "ref.png" } },
+        "3": { class_type: "Ideogram46MagicPrompt", inputs: { prompt: "Warm bookstore background", seed: 42, "images.image1": ["1", 0], "images.image2": ["2", 0] } },
+        "4": { class_type: "ComfySwitchNode", inputs: { switch: true, on_true: ["3", 0], on_false: "fallback" } },
+        "5": { class_type: "CLIPTextEncode", inputs: { text: ["4", 0], clip: ["10", 0] } },
+        "6": { class_type: "ReferenceMultiLatent", inputs: { positive: ["5", 0], "images.image0": ["1", 0], "images.image1": ["2", 0] } },
+        "7": { class_type: "EmptyFlux2LatentImage", inputs: { width: 1024, height: 1024, batch_size: 1 } },
+        "8": { class_type: "Ideogram4Scheduler", inputs: { width: 1024, height: 1024 } },
+        "9": { class_type: "SamplerCustomAdvanced", inputs: { guider: ["11", 0], sigmas: ["8", 0], latent_image: ["7", 0] } },
+        "10": { class_type: "CLIPLoader", inputs: { clip_name: "qwen3vl_8b.safetensors", type: "ideogram4" } },
+        "11": { class_type: "BasicGuider", inputs: { conditioning: ["6", 0] } },
+        "12": { class_type: "Ideogram46Snapback", inputs: { image: ["9", 0], reference: ["1", 0], mask: ["1", 1] } },
+        "13": { class_type: "SaveImage", inputs: { images: ["12", 0], filename_prefix: "ideo" } },
+    };
+    const ideoPkg = analyzeComfyPrompt(ideoPrompt, { name: "Ideogram 4.6 Edit" });
+    assert.equal(ideoPkg.category, "edit");
+    assert.deepEqual(ideoPkg.binding.inputs.prompt, { nodeId: "3", field: "prompt", kind: "text" });
+    assert.deepEqual(ideoPkg.binding.inputs.sourceImage, { nodeId: "1", field: "image", kind: "load_image" });
+    assert.deepEqual(ideoPkg.binding.inputs.mask, { nodeId: "1", field: "image", kind: "load_image_alpha" });
+    assert.deepEqual(ideoPkg.binding.inputs.referenceImages, [{ nodeId: "2", field: "image", kind: "load_image", maxCount: 1 }]);
+    assert.equal(ideoPkg.binding.inputs.size.multipleOf, 32);
+    assert.deepEqual(ideoPkg.binding.inputs.seeds, [{ nodeId: "3", field: "seed", mode: "randomize" }]);
+
+    // 2. Dual-mode SuperLoader workflow (has_images -> ComfySwitchNode) auto-detects supportedModes: ["edit", "generate"]
+    const dualPrompt = {
+        "1": {
+            class_type: "HenjiccSuperLoader",
+            inputs: { media: JSON.stringify({ version: 1, profile: "ideogram4", items: [], prompt: [] }) },
+        },
+        "2": { class_type: "ComfySwitchNode", inputs: { switch: ["1", 2], on_true: ["3", 0], on_false: ["4", 0] } },
+        "2b": { class_type: "HenjiccQwenReferenceList", inputs: { media: ["1", 0], reference_megapixels: 1.0, alignment: "32" } },
+        "3": { class_type: "EmptyFlux2LatentImage", inputs: { width: 1024, height: 1024 } },
+        "4": { class_type: "EmptyFlux2LatentImage", inputs: { width: 1024, height: 1024 } },
+        "5": { class_type: "TextEncodeQwenImage21", inputs: { prompt: ["1", 1], negative_prompt: "blurry", "images.image_1": ["1", 5], "images.image_2": ["2b", 0] } },
+        "6": { class_type: "KSampler", inputs: { positive: ["5", 0], negative: ["5", 1], latent_image: ["2", 0], seed: 1, denoise: 1 } },
+        "7": { class_type: "HenjiccOutput", inputs: { images: ["6", 0], output_mode: "edit_result" } },
+    };
+    const dualPkg = analyzeComfyPrompt(dualPrompt, { name: "Dual Mode Edit + T2I" });
+    assert.equal(dualPkg.category, "edit");
+    assert.deepEqual(dualPkg.supportedModes, ["edit", "generate"]);
+    assert.equal(dualPkg.binding.inputs.size.multipleOf, 32);
+    assert.deepEqual(dualPkg.binding.inputs.negativePrompt, { nodeId: "5", field: "negative_prompt" });
+    assert.equal(dualPkg.binding.inputs.referenceImages[0].maxCount, 10);
+
+    // 3. MOSS Edit positive & negative separation + ModelPatchLoader & LoadLoraModel extraction
+    const mossPrompt = {
+        "1": { class_type: "LoadImage", inputs: { image: "a.png" } },
+        "2": { class_type: "TextEncodeMOSSImageEdit", inputs: { prompt: "worst quality", "images.image_0": ["1", 0] } },
+        "3": { class_type: "TextEncodeMOSSImageEdit", inputs: { prompt: "change coat to black", "images.image_0": ["1", 0] } },
+        "4": { class_type: "LoadLoraModel", inputs: { "loras.0.lora_name": "moss_edit.safetensors" } },
+        "5": { class_type: "ModelPatchLoader", inputs: { name: "anima-lllite-depth-1.safetensors" } },
+        "6": { class_type: "KSampler", inputs: { model: ["4", 0], positive: ["3", 0], negative: ["2", 0], seed: 7, denoise: 1 } },
+        "7": { class_type: "SaveImage", inputs: { images: ["6", 0] } },
+    };
+    const mossPkg = analyzeComfyPrompt(mossPrompt, { name: "MOSS Edit" });
+    assert.deepEqual(mossPkg.binding.inputs.prompt, { nodeId: "3", field: "prompt", kind: "text" });
+    assert.deepEqual(mossPkg.binding.inputs.negativePrompt, { nodeId: "2", field: "prompt" });
+    assert.ok(mossPkg.requirements.modelRefs.some(r => r.classType === "LoadLoraModel" && r.value === "moss_edit.safetensors"));
+    assert.ok(mossPkg.requirements.modelRefs.some(r => r.classType === "ModelPatchLoader" && r.value === "anima-lllite-depth-1.safetensors"));
+
+    // 4. Cross-validate dual-mode package with Python ps_bridge.protocol
+    const validated = validatePackagesWithPython([ideoPkg, dualPkg, mossPkg]);
+    assert.equal(validated.length, 3);
+    assert.equal(validated[1].pyHash, dualPkg.contentHash);
+});

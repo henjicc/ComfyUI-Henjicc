@@ -75,12 +75,14 @@ const SUPER_OUTPUT_NAMES = [
     "preset",
     "primary_image",
     "primary_mask",
+    "has_mask",
 ];
 
 const SUPER_OUTPUT_ALIASES = {
     "Preset size": "preset",
     "Primary image": "primary_image",
     "Primary mask": "primary_mask",
+    "Has mask": "has_mask",
 };
 
 const MODEL_LOADER_FIELDS = new Set([
@@ -125,18 +127,29 @@ const SAMPLER_OR_GUIDER_CLASSES = new Set([
     "TextEncodeQwenImageEdit",
     "TextEncodeQwenImageEditPlus",
     "TextEncodeQwenImage21",
+    "TextEncodeFibo2",
+    "TextEncodeMOSSImageEdit",
+    "TextEncodeMingImageEdit",
+    "MiniMaxH3ImageConditioning",
+    "SenseNovaConditioning",
 ]);
 
 const DIRECT_PROMPT_ENCODER_CLASSES = new Set([
     "TextEncodeQwenImageEdit",
     "TextEncodeQwenImageEditPlus",
     "TextEncodeQwenImage21",
+    "TextEncodeFibo2",
+    "TextEncodeMingImageEdit",
+    "MiniMaxH3ImageConditioning",
 ]);
 
 const EMPTY_LATENT_CLASSES = new Set([
     "EmptyLatentImage",
     "EmptySD3LatentImage",
     "EmptyFlux2LatentImage",
+    "EmptyHiDreamO1LatentImage",
+    "EmptyQwenImageLayeredLatentImage",
+    "MiniMaxH3ImageConditioning",
     "EmptyHunyuanLatentVideo",
     "EmptyMochiLatentVideo",
     "EmptyLTXVLatentVideo",
@@ -150,6 +163,7 @@ const SEED_NODE_FIELDS = {
     KSamplerAdvanced: ["noise_seed"],
     SamplerCustom: ["noise_seed"],
     RandomNoise: ["noise_seed"],
+    Ideogram46MagicPrompt: ["seed"],
     FaceDetailer: ["seed"],
     DetailerForEach: ["seed"],
     UltimateSDUpscale: ["seed"],
@@ -234,6 +248,25 @@ const LAYER_INPUT_CANDIDATE_CLASSES = new Set([
     "LoadImageMask",
 ]);
 
+const MULTIPLE_OF_32_CLASSES = new Set([
+    "Ideogram4Scheduler",
+    "Ideogram46MagicPrompt",
+    "Ideogram46Snapback",
+    "MiniMaxH3ImageConditioning",
+    "EmptyHiDreamO1LatentImage",
+    "SenseNovaConditioning",
+    "HiDreamO1ReferenceImages",
+    "ReferenceMultiLatent",
+    "TextEncodeFibo2",
+    "TextEncodeMOSSImageEdit",
+    "MOSSImageControl",
+    "TextEncodeMingImageEdit",
+    "TextEncodeQwenImage21",
+]);
+
+const MULTIPLE_OF_32_MODEL_PATTERN =
+    /(?:ideogram[-_ ]?4|minimax[-_ ]?h3|h3[-_ ]?image|sensenova|hidream[-_ ]?o1|moss[-_ ]?image|ming[-_ ]?image|fibo[-_ ]?2|qwen[-_ ]?image[-_ ]?2\.?1|flux[-_ ]?3)/i;
+
 const MULTIPLE_OF_16_CLASSES = new Set([
     "EmptySD3LatentImage",
     "EmptyFlux2LatentImage",
@@ -243,7 +276,6 @@ const MULTIPLE_OF_16_CLASSES = new Set([
     "ModelSamplingAuraFlow",
     "TextEncodeQwenImageEdit",
     "TextEncodeQwenImageEditPlus",
-    "TextEncodeQwenImage21",
     "CLIPTextEncodeFlux",
     "CLIPTextEncodeSD3",
     "EmptyChromaLatentImage",
@@ -550,6 +582,19 @@ function normalizeLayerInputEntry(nodeId, value) {
     };
 }
 
+function normalizeSupportedModes(raw) {
+    if (!Array.isArray(raw)) return undefined;
+    const seen = new Set();
+    const modes = [];
+    for (const item of raw) {
+        if (typeof item === "string" && VALID_CATEGORIES.has(item) && !seen.has(item)) {
+            seen.add(item);
+            modes.push(item);
+        }
+    }
+    return modes.length > 0 ? modes : undefined;
+}
+
 function normalizeCropStitch(raw) {
     if (!isPlainObject(raw) || typeof raw.enabled !== "boolean") return undefined;
     return {
@@ -593,6 +638,10 @@ export function readGraphOverrides(uiWorkflow) {
     }
     if (typeof raw.category === "string" && VALID_CATEGORIES.has(raw.category)) {
         base.category = raw.category;
+    }
+    const supportedModes = normalizeSupportedModes(raw.supportedModes);
+    if (supportedModes) {
+        base.supportedModes = supportedModes;
     }
 
     if (Array.isArray(raw.showNodes)) {
@@ -706,6 +755,14 @@ export function writeNodeOverride(graph, nodeId, patch) {
             next.category = p.category;
         } else {
             delete next.category;
+        }
+    }
+    if ("supportedModes" in p) {
+        const normalizedModes = normalizeSupportedModes(p.supportedModes);
+        if (normalizedModes) {
+            next.supportedModes = normalizedModes;
+        } else {
+            delete next.supportedModes;
         }
     }
     if ("cropStitch" in p) {
@@ -1056,6 +1113,11 @@ function isStringPassThroughNode(classType) {
         classType === "PrimitiveNode" ||
         classType === "StringLiteral" ||
         classType === "Text Multiline" ||
+        classType === "Ideogram46MagicPrompt" ||
+        classType === "Flux3LayoutPrompt" ||
+        classType === "MOSSImageLayoutPrompt" ||
+        classType === "BuildJsonPromptIdeogram" ||
+        classType === "ComfySwitchNode" ||
         /^ShowText/i.test(classType)
     );
 }
@@ -1066,10 +1128,12 @@ function traceUpstreamStringLiteral(graph, startNodeId, visited = new Set()) {
     const node = graph.prompt[startNodeId];
     if (!node) return null;
 
-    const candidateFields = [
-        "prompt", "text", "value", "string", "string_a",
-        "text_a", "t5xxl", "clip_l", "text_g", "text_l",
-    ];
+    const candidateFields = node.class_type === "ComfySwitchNode"
+        ? ["on_true", "on_false"]
+        : [
+            "prompt", "text", "value", "string", "string_a",
+            "text_a", "t5xxl", "clip_l", "text_g", "text_l",
+        ];
 
     for (const field of candidateFields) {
         if (!(field in node.inputs)) continue;
@@ -1114,7 +1178,8 @@ function isTextEncoderClass(classType) {
     return (
         DIRECT_PROMPT_ENCODER_CLASSES.has(classType) ||
         /TextEncode/i.test(classType) ||
-        classType === "CLIPTextEncode"
+        classType === "CLIPTextEncode" ||
+        classType === "MiniMaxH3ImageConditioning"
     );
 }
 
@@ -1125,6 +1190,11 @@ function isConditioningPassThrough(classType) {
         classType === "InpaintModelConditioning" ||
         /^ControlNetApply/i.test(classType) ||
         classType === "ReferenceLatent" ||
+        classType === "ReferenceMultiLatent" ||
+        classType === "HiDreamO1ReferenceImages" ||
+        classType === "MOSSImageControl" ||
+        classType === "SenseNovaConditioning" ||
+        classType === "FluxKontextMultiReferenceLatentMethod" ||
         classType === "StyleModelApply" ||
         classType === "DifferentialDiffusion"
     );
@@ -1181,6 +1251,20 @@ function inferPrompts(graph, existingPrompt, existingNegative) {
         if (!promptBinding) {
             const target = traceUpstreamStringLiteral(graph, nodeId);
             if (target) promptBinding = { ...target, kind: "text" };
+        }
+        if (!negativeBinding && "negative_prompt" in node.inputs) {
+            const rawNeg = node.inputs.negative_prompt;
+            if (typeof rawNeg === "string") {
+                negativeBinding = { nodeId, field: "negative_prompt" };
+            } else {
+                const negLink = parseLink(rawNeg);
+                if (negLink && graph.prompt[negLink.sourceNodeId] && isStringPassThroughNode(graph.prompt[negLink.sourceNodeId].class_type)) {
+                    const negTarget = traceUpstreamStringLiteral(graph, negLink.sourceNodeId);
+                    if (negTarget && (!promptBinding || fieldKey(negTarget.nodeId, negTarget.field) !== fieldKey(promptBinding.nodeId, promptBinding.field))) {
+                        negativeBinding = negTarget;
+                    }
+                }
+            }
         }
     }
 
@@ -1331,7 +1415,7 @@ function isMaskHit(hit) {
     return hit.targetField === "mask" || hit.targetField === "noise_mask";
 }
 
-function scoreSourceImageCandidate(hits) {
+function scoreSourceImageCandidate(hits, graph) {
     let sourceScore = 0;
     let isReference = false;
     let hitsVaeEncode = false;
@@ -1355,17 +1439,44 @@ function scoreSourceImageCandidate(hits) {
         } else if (cls === "ReferenceLatent") {
             hitsReferenceLatent = true;
             isReference = true;
-        } else if (DIRECT_PROMPT_ENCODER_CLASSES.has(cls)) {
-            if (field === "image" || field === "image1") {
+        } else if (cls === "ReferenceMultiLatent") {
+            if (field === "images.image0" || field === "images.image_0") {
                 sourceScore = Math.max(sourceScore, 85);
-            } else if (/^image[_]?[2-9]\d*$|^ref_image/i.test(field)) {
+            } else if (/^images\.image_?[1-9]\d*$|^images$/i.test(field)) {
                 isReference = true;
             }
+        } else if (cls === "MiniMaxH3ImageConditioning" || cls === "TextEncodeMOSSImageEdit") {
+            if (field === "images.image_0" || field === "images.image0") {
+                sourceScore = Math.max(sourceScore, 85);
+            } else if (/^images\.image_?[1-9]\d*$/i.test(field)) {
+                isReference = true;
+            }
+        } else if (
+            DIRECT_PROMPT_ENCODER_CLASSES.has(cls) ||
+            cls === "HiDreamO1ReferenceImages" ||
+            cls === "Ideogram46MagicPrompt"
+        ) {
+            if (field === "image" || field === "image1" || field === "images.image_1" || field === "images.image1") {
+                sourceScore = Math.max(sourceScore, 85);
+            } else if (/^(?:images\.)?image_?[2-9]\d*$|^ref_image/i.test(field)) {
+                isReference = true;
+            }
+        } else if ((cls === "Ideogram46Snapback" || cls === "HenjiccPixelSnapback") && field === "reference") {
+            sourceScore = Math.max(sourceScore, 70);
+        } else if (cls === "AnimaLLLiteApply" && field === "image") {
+            const targetNode = graph?.prompt?.[hit.targetNodeId];
+            if (targetNode && parseLink(targetNode.inputs?.mask)) {
+                sourceScore = Math.max(sourceScore, 85);
+            } else {
+                isReference = true;
+            }
+        } else if (cls === "MOSSImageControl" && (field === "color_map" || field === "depth_map")) {
+            isReference = true;
         } else if (cls === "ImageUpscaleWithModel" && field === "image") {
             sourceScore = Math.max(sourceScore, 80);
         } else if (CUTOUT_OR_MATTING_PATTERN.test(cls) && (field === "image" || field === "images")) {
             sourceScore = Math.max(sourceScore, 75);
-        } else if (REF_IMAGE_CONSUMER_PATTERN.test(cls) || /^image[_]?[2-9]\d*$|^ref_image/i.test(field)) {
+        } else if (REF_IMAGE_CONSUMER_PATTERN.test(cls) || /^(?:images\.)?image_?[2-9]\d*$|^ref_image/i.test(field)) {
             isReference = true;
         }
     }
@@ -1405,7 +1516,7 @@ function inferImagesAndMasks(graph, layerNodeIds, existing) {
             mask = { nodeId, field: "image", kind: "load_image_alpha" };
         }
 
-        const { sourceScore, isReference } = scoreSourceImageCandidate(imageHits);
+        const { sourceScore, isReference } = scoreSourceImageCandidate(imageHits, graph);
         if (sourceScore > 0) {
             sourceCandidates.push({ nodeId, score: sourceScore, isReference });
         } else if (isReference) {
@@ -1441,6 +1552,12 @@ function inferImagesAndMasks(graph, layerNodeIds, existing) {
 
 function inferMultipleOf(graph, requirements) {
     for (const cls of requirements.nodeClasses) {
+        if (MULTIPLE_OF_32_CLASSES.has(cls)) return 32;
+    }
+    for (const ref of requirements.modelRefs) {
+        if (MULTIPLE_OF_32_MODEL_PATTERN.test(ref.value)) return 32;
+    }
+    for (const cls of requirements.nodeClasses) {
         if (MULTIPLE_OF_16_CLASSES.has(cls)) return 16;
     }
     for (const ref of requirements.modelRefs) {
@@ -1449,7 +1566,9 @@ function inferMultipleOf(graph, requirements) {
     for (const nodeId of graph.sortedNodeIds) {
         const node = graph.prompt[nodeId];
         if (node.class_type === "DualCLIPLoader" || node.class_type === "CLIPLoader") {
-            if (MULTIPLE_OF_16_MODEL_PATTERN.test(String(node.inputs.type ?? ""))) return 16;
+            const typeStr = String(node.inputs.type ?? "");
+            if (MULTIPLE_OF_32_MODEL_PATTERN.test(typeStr)) return 32;
+            if (MULTIPLE_OF_16_MODEL_PATTERN.test(typeStr)) return 16;
         }
     }
     return 8;
@@ -1520,7 +1639,11 @@ function extractRequirements(graph) {
         classSet.add(node.class_type);
 
         for (const [field, value] of Object.entries(node.inputs)) {
-            if (!MODEL_LOADER_FIELDS.has(field)) continue;
+            const isModelField =
+                MODEL_LOADER_FIELDS.has(field) ||
+                (node.class_type === "ModelPatchLoader" && field === "name") ||
+                /^loras\.\d+\.lora_name$/.test(field);
+            if (!isModelField) continue;
             if (typeof value !== "string" || value.trim().length === 0) continue;
             const key = `${node.class_type}\0${field}\0${value}`;
             if (refSeen.has(key)) continue;
@@ -1977,6 +2100,10 @@ function mergeOverrides(uiOverrides, explicitOverrides) {
     if (typeof explicitOverrides.category === "string" && VALID_CATEGORIES.has(explicitOverrides.category)) {
         merged.category = explicitOverrides.category;
     }
+    const explicitModes = normalizeSupportedModes(explicitOverrides.supportedModes);
+    if (explicitModes) {
+        merged.supportedModes = explicitModes;
+    }
     if (Array.isArray(explicitOverrides.showNodes)) {
         merged.showNodes = explicitOverrides.showNodes;
     }
@@ -2014,6 +2141,7 @@ function hasCustomOverrides(overrides) {
     if (!isPlainObject(overrides)) return false;
     return Boolean(
         overrides.category ||
+        (Array.isArray(overrides.supportedModes) && overrides.supportedModes.length > 0) ||
         (Array.isArray(overrides.showNodes) && overrides.showNodes.length > 0) ||
         (Array.isArray(overrides.hideNodes) && overrides.hideNodes.length > 0) ||
         (isPlainObject(overrides.outputRoles) && Object.keys(overrides.outputRoles).length > 0) ||
@@ -2021,6 +2149,46 @@ function hasCustomOverrides(overrides) {
         overrides.cropStitch ||
         overrides.size,
     );
+}
+
+function isSwitchClass(classType) {
+    return classType === "ComfySwitchNode" || /switch/i.test(classType);
+}
+
+function inferSupportedModes(graph, inputs, category, superLoaderId, parsedSuperMedia, overrideModes) {
+    if (Array.isArray(overrideModes) && overrideModes.length > 0) {
+        return overrideModes;
+    }
+    if (category !== "edit" || !inputs.prompt || !inputs.sourceImage) {
+        return undefined;
+    }
+
+    // Dual-mode workflow: SuperLoader's `has_images` (or ReferenceList's `text_mode`)
+    // drives a switch node to route between T2I (Generate) and I2I (Edit).
+    if (superLoaderId) {
+        const superOut = graph.outgoing.get(superLoaderId) ?? [];
+        for (const edge of superOut) {
+            const slotName = superLoaderSlotName(parsedSuperMedia, edge.sourceSlot);
+            const target = graph.prompt[edge.targetNodeId];
+            if (!target) continue;
+            if (slotName === "has_images" && isSwitchClass(target.class_type)) {
+                return ["edit", "generate"];
+            }
+        }
+    }
+
+    for (const nodeId of graph.sortedNodeIds) {
+        if (graph.prompt[nodeId].class_type !== "HenjiccQwenReferenceList") continue;
+        for (const edge of graph.outgoing.get(nodeId) ?? []) {
+            if (edge.sourceSlot !== 1) continue;
+            const target = graph.prompt[edge.targetNodeId];
+            if (target && isSwitchClass(target.class_type)) {
+                return ["edit", "generate"];
+            }
+        }
+    }
+
+    return undefined;
 }
 
 /**
@@ -2083,6 +2251,7 @@ export function analyzeComfyPrompt(prompt, options = {}) {
 
     // Contract: HenjiccSuperLoader (supports both real V3 `media` JSON schema and multi-field schema)
     const superLoaderNode = superLoaderId ? graph.prompt[superLoaderId] : undefined;
+    let parsedSuperMedia = null;
     if (superLoaderId && superLoaderNode) {
         const hasMultiFieldSchema =
             "prompt" in superLoaderNode.inputs ||
@@ -2123,15 +2292,15 @@ export function analyzeComfyPrompt(prompt, options = {}) {
                 multipleOf: superMultiple,
             };
         } else {
-            // Native ComfyUI-Henjicc V3 schema (`inputs: { media: JSON }`, 7 outputs)
-            const parsedMedia = parseSuperLoaderMediaState(superLoaderNode);
+            // Native ComfyUI-Henjicc V3 schema (`inputs: { media: JSON }`, 8 outputs)
+            parsedSuperMedia = parseSuperLoaderMediaState(superLoaderNode);
             const outgoing = graph.outgoing.get(superLoaderId) ?? [];
-            const connectedSlots = new Set(outgoing.map(edge => superLoaderSlotName(parsedMedia, edge.sourceSlot)));
+            const connectedSlots = new Set(outgoing.map(edge => superLoaderSlotName(parsedSuperMedia, edge.sourceSlot)));
             const hasConnections = connectedSlots.size > 0;
             const usesMedia = !hasConnections || connectedSlots.has("media");
             const usesPrompt = !hasConnections || connectedSlots.has("prompt") || usesMedia;
             const usesPrimaryImage = !hasConnections || connectedSlots.has("primary_image") || usesMedia;
-            const usesPrimaryMask = !hasConnections || connectedSlots.has("primary_mask") || Boolean(parsedMedia?.mask_path);
+            const usesPrimaryMask = !hasConnections || connectedSlots.has("primary_mask") || connectedSlots.has("has_mask") || Boolean(parsedSuperMedia?.mask_path);
             const usesPreset = !hasConnections || connectedSlots.has("preset");
 
             if (usesPrompt) {
@@ -2145,11 +2314,16 @@ export function analyzeComfyPrompt(prompt, options = {}) {
                     nodeId: superLoaderId,
                     field: "media",
                     kind: "super_loader",
-                    ...(parsedMedia?.invert_mask === true ? { invert: true } : {}),
+                    ...(parsedSuperMedia?.invert_mask === true ? { invert: true } : {}),
                 };
             }
             if (usesMedia) {
-                const maxRefs = parsedMedia?.profile === "qwen" ? 10 : 8;
+                const profile = parsedSuperMedia?.profile;
+                const maxRefs = profile === "minimax_image"
+                    ? 16
+                    : (profile === "qwen" || profile === "ideogram4" || profile === "flux3")
+                        ? 10
+                        : 8;
                 inputs.referenceImages = [{
                     nodeId: superLoaderId,
                     field: "media",
@@ -2249,8 +2423,16 @@ export function analyzeComfyPrompt(prompt, options = {}) {
     const inferredSeeds = inferSeeds(graph);
     if (inferredSeeds) inputs.seeds = inferredSeeds;
 
-    // --- Category, outputs, curated params, cropStitch ---
+    // --- Category, supportedModes, outputs, curated params, cropStitch ---
     const category = inferCategory(graph, inputs, superLoaderNode, overrides.category);
+    const supportedModes = inferSupportedModes(
+        graph,
+        inputs,
+        category,
+        superLoaderId,
+        parsedSuperMedia,
+        overrides.supportedModes,
+    );
     const defaultContractRole = category === "edit" || category === "erase" ? "edit_result" : "generated_layer";
 
     const outputs = contractOutputIds.length > 0
@@ -2320,6 +2502,7 @@ export function analyzeComfyPrompt(prompt, options = {}) {
         updatedAt,
         contentHash,
         category,
+        ...(supportedModes ? { supportedModes } : {}),
         bindingSource,
         prompt,
         uiWorkflow: options.uiWorkflow ?? null,

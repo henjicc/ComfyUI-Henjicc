@@ -23,7 +23,8 @@ class HenjiccSuperLoader(io.ComfyNode):
                                   io.Boolean.Output("has_images"), io.Boolean.Output("first_last"),
                                   io.Custom("HENJICC_PRESET").Output("preset", display_name="Preset size"),
                                   io.Image.Output("primary_image", display_name="Primary image"),
-                                  io.Mask.Output("primary_mask", display_name="Primary mask")])
+                                  io.Mask.Output("primary_mask", display_name="Primary mask"),
+                                  io.Boolean.Output("has_mask", display_name="Has mask")])
 
     @classmethod
     def fingerprint_inputs(cls, media):
@@ -45,10 +46,11 @@ class HenjiccSuperLoader(io.ComfyNode):
                     if not container.streams.audio:
                         fail("该视频没有原声音轨，请关闭使用原声", "Video has no soundtrack; turn off Use soundtrack")
         primary_image, primary_mask = load_primary_image_and_mask(root, state)
+        has_mask = bool(state.get("mask_path")) or bool(torch.any(primary_mask > 1e-4).item())
         return io.NodeOutput(state, compile_prompt(state), any(media_kind(i["path"]) == "image" for i in state["items"]),
                              state["profile"] == "minimax_frames",
                              state.get("preset") or {"width": None, "height": None},
-                             primary_image, primary_mask)
+                             primary_image, primary_mask, has_mask)
 
 
 class HenjiccQwenReferenceList(io.ComfyNode):
@@ -58,14 +60,18 @@ class HenjiccQwenReferenceList(io.ComfyNode):
         return io.Schema(node_id="HenjiccQwenReferenceList", display_name="Reference Image Processing", category="Henjicc/Image",
                          inputs=[Media.Input("media"),
                                  io.Float.Input("reference_megapixels", default=1, min=0, max=32, step=.1),
-                                 io.Combo.Input("alignment", options=["1", "2", "8", "16", "32", "64"], default="32", optional=True)],
+                                 io.Combo.Input("alignment", options=["1", "2", "8", "16", "32", "64"], default="32", optional=True),
+                                 io.Boolean.Input("output_alpha", default=True, optional=True)],
                          outputs=[io.Image.Output("images", is_output_list=True),
                                   io.Boolean.Output("text_mode"), io.Image.Output("first_image"), io.String.Output("prompt")])
 
     @classmethod
-    def execute(cls, media, reference_megapixels, alignment="32"):
-        originals = [torch.cat((item.image, (1 - item.mask).unsqueeze(-1)), dim=-1)
-                     for item in load_images(folder_paths.get_input_directory(), media)]
+    def execute(cls, media, reference_megapixels, alignment="32", output_alpha=True):
+        loaded = load_images(folder_paths.get_input_directory(), media)
+        if output_alpha:
+            originals = [torch.cat((item.image, (1 - item.mask).unsqueeze(-1)), dim=-1) for item in loaded]
+        else:
+            originals = [item.image for item in loaded]
         processed = resize_references(originals, reference_megapixels, alignment)
         return io.NodeOutput(processed, not originals, originals[0] if originals else None, compile_prompt(media))
 

@@ -27,6 +27,9 @@
       },
       "6": {
         "name": "Primary mask"
+      },
+      "7": {
+        "name": "Has mask"
       }
     }
   },
@@ -140,6 +143,9 @@
       },
       "alignment": {
         "name": "Alignment"
+      },
+      "output_alpha": {
+        "name": "Preserve alpha channel"
       }
     },
     "outputs": {
@@ -162,6 +168,9 @@
     "inputs": {
       "images": {
         "name": "Images"
+      },
+      "strip_alpha": {
+        "name": "Strip alpha (RGB only)"
       }
     },
     "outputs": {
@@ -395,6 +404,102 @@
       },
       "save_to_disk": {
         "name": "Save to disk"
+      }
+    }
+  },
+  "HenjiccPixelSnapback": {
+    "display_name": "Pixel Snapback",
+    "inputs": {
+      "edited": {
+        "name": "Edited image"
+      },
+      "reference": {
+        "name": "Reference image"
+      },
+      "mask": {
+        "name": "Mask"
+      },
+      "threshold": {
+        "name": "Diff threshold"
+      },
+      "feather_px": {
+        "name": "Feather radius"
+      },
+      "mode": {
+        "name": "Mode"
+      },
+      "enabled": {
+        "name": "Enabled"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Image"
+      },
+      "1": {
+        "name": "Diff mask"
+      }
+    }
+  },
+  "HenjiccMinMegapixelResize": {
+    "display_name": "Megapixel Clamp & Align",
+    "inputs": {
+      "image": {
+        "name": "Image"
+      },
+      "min_megapixels": {
+        "name": "Min megapixels"
+      },
+      "max_megapixels": {
+        "name": "Max megapixels"
+      },
+      "alignment": {
+        "name": "Alignment"
+      },
+      "method": {
+        "name": "Resize method"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Image"
+      },
+      "1": {
+        "name": "Width"
+      },
+      "2": {
+        "name": "Height"
+      },
+      "3": {
+        "name": "Was resized"
+      }
+    }
+  },
+  "HenjiccMaskOverlay": {
+    "display_name": "Mask Color Overlay",
+    "inputs": {
+      "image": {
+        "name": "Image"
+      },
+      "mask": {
+        "name": "Mask"
+      },
+      "color": {
+        "name": "Color (#RRGGBB)"
+      },
+      "opacity": {
+        "name": "Opacity"
+      },
+      "invert_mask": {
+        "name": "Invert mask"
+      },
+      "enabled": {
+        "name": "Enabled"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Image"
       }
     }
   }
