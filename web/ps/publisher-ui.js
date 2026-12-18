@@ -222,6 +222,7 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
     let listRevision = 0;
     let draftRevision = 0;
     let draftSnapshot = null;
+    let initDraftTimer = null;
 
     const t = (msg, values) => createTranslator(getLocale(app))(msg, values);
 
@@ -249,27 +250,30 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
                     },
                 };
             } else {
-                const uiWorkflow = app.graph.serialize?.() ?? { extra: app.graph.extra };
-                const overrides = readGraphOverrides(uiWorkflow);
+                const overrides = readGraphOverrides(app.graph);
                 const objectInfo = typeof fetchObjectInfo === "function"
                     ? await fetchObjectInfo(output, overrides)
                     : undefined;
                 if (disposed || rev !== draftRevision) return;
 
                 const compatibility = assessPsCompatibility(output, {
-                    uiWorkflow,
                     overrides,
                     objectInfo,
                 });
 
                 if (!compatibility.compatible) {
                     draftSnapshot = { empty: false, compatibility };
+                } else if (!customizeOpen) {
+                    draftSnapshot = { empty: false, compatibility, overrides, pkg: null, paramItems: null };
                 } else {
                     const fallbackName = readActiveWorkflowName(app) || "ComfyUI Workflow";
-                    const pkg = analyzeComfyPrompt(output, { uiWorkflow, name: fallbackName, objectInfo });
+                    const pkg = analyzeComfyPrompt(output, {
+                        name: fallbackName,
+                        overrides,
+                        objectInfo,
+                    });
                     // Analyze without hideNodes so hidden default params stay visible to toggle back on.
                     const baseline = analyzeComfyPrompt(output, {
-                        uiWorkflow,
                         name: fallbackName,
                         objectInfo,
                         overrides: { ...overrides, hideNodes: [] },
@@ -464,6 +468,11 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
         }
         if (draftSnapshot.empty) {
             body.append(el("p", "ps-empty", t("未检测到可同步节点")));
+            section.append(body);
+            return section;
+        }
+        if (!draftSnapshot.pkg) {
+            body.append(el("p", "ps-empty", t("正在加载…")));
             section.append(body);
             return section;
         }
@@ -736,9 +745,18 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
 
     render();
     void refreshWorkflows();
-    void refreshDraft();
+    // Defer initial graphToPrompt out of Vue's synchronous :ref callback to avoid
+    // triggering reactive re-renders during ExtensionSlot mount.
+    initDraftTimer = setTimeout(() => {
+        initDraftTimer = null;
+        void refreshDraft();
+    }, 0);
 
     return {
+        container,
+        isMounted() {
+            return !disposed && root.parentElement === container && root.isConnected;
+        },
         render,
         refreshWorkflows,
         refreshDraft,
@@ -753,6 +771,10 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
         },
         dispose() {
             disposed = true;
+            if (initDraftTimer !== null) {
+                clearTimeout(initDraftTimer);
+                initDraftTimer = null;
+            }
             app?.ui?.settings?.removeEventListener?.("Comfy.Locale.change", onLocaleChange);
             root.remove();
         },

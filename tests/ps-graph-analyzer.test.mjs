@@ -588,6 +588,14 @@ test("bilingual translator and extension files adhere to security and ComfyUI No
     assert.ok(cssSrc.includes(".henjicc-brand-icon"));
     assert.ok(bridgeSrc.includes("registerSidebarTab"));
     assert.ok(bridgeSrc.includes("getSelectionToolboxCommands"));
+    assert.ok(
+        bridgeSrc.includes("activePanel.container === container"),
+        "sidebar render(container) must be idempotent for Vue ExtensionSlot :ref re-invocations",
+    );
+    assert.ok(
+        !uiSrc.includes("app.graph.serialize"),
+        "refreshDraft must not deep-serialize the whole graph on every panel open/edit",
+    );
 });
 
 test("assessPsCompatibility blocks video, audio, 3D, and no-output workflows while allowing image workflows", () => {

@@ -65,13 +65,14 @@ let draftRefreshTimer = null;
 const objectInfoCache = new Map();
 
 function scheduleDraftRefresh(delayMs = 250) {
-    if (!activePanel) return;
+    if (!activePanel || !activePanel.isMounted?.()) return;
     if (draftRefreshTimer !== null) {
         clearTimeout(draftRefreshTimer);
     }
     draftRefreshTimer = setTimeout(() => {
         draftRefreshTimer = null;
-        void activePanel?.refreshDraft?.();
+        if (!activePanel?.isMounted?.()) return;
+        void activePanel.refreshDraft?.();
     }, delayMs);
 }
 
@@ -501,6 +502,10 @@ app.registerExtension({
             tooltip: t("痕迹 AI · PS 桥接"),
             type: "custom",
             render(container) {
+                if (!container) return;
+                if (activePanel && activePanel.container === container && activePanel.isMounted?.()) {
+                    return;
+                }
                 activePanel?.dispose();
                 activePanel = createPsBridgePanel({
                     container,
@@ -523,7 +528,8 @@ app.registerExtension({
     },
 
     afterConfigureGraph() {
-        activePanel?.render();
-        void activePanel?.refreshDraft();
+        if (!activePanel?.isMounted?.()) return;
+        activePanel.render();
+        scheduleDraftRefresh(80);
     },
 });
