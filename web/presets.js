@@ -17,7 +17,7 @@ const words = {
     "保存预设": "Save preset", "已保存": "Saved", "请输入名称": "Enter a name", "模型规则": "Model rules", "通用": "General",
     "尺寸来源": "Size source", "跟随预设": "Follow preset", "跟随参考图": "Follow reference", "自定义尺寸": "Custom size",
     "像素预算": "Megapixels", "超限等比缩小": "Fit within limits", "锁定比例": "Lock ratio", "自由比例": "Free ratio", "横竖交换": "Swap dimensions",
-    "对齐倍数": "Alignment", "模型默认": "Model default",
+    "对齐倍数": "Alignment", "模型默认": "Model default", "显存自适应": "VRAM auto",
     "已调整": "Adjusted", "运行后确定参考尺寸": "Reference size available after execution", "预设连接未解析": "Preset connection unavailable",
     "正在计算…": "Calculating…", "计算失败": "Calculation failed", "读取预设失败": "Could not load presets",
     "无法读取参考图尺寸": "Could not read reference image size",
@@ -171,6 +171,11 @@ class ResolutionPanel extends Panel {
         const limits = element("div", "resolution-limits");
         limits.append(this.number("megapixels", "像素预算", undefined, "MP"));
         const fit = element("input"); fit.type = "checkbox"; fit.checked = this.value("fit"); fit.addEventListener("change", () => this.change({ fit: fit.checked })); limits.append(this.row("超限等比缩小", fit));
+        if (this.widget("vram_auto")) {
+            const vramAuto = element("input"); vramAuto.type = "checkbox"; vramAuto.checked = Boolean(this.value("vram_auto"));
+            vramAuto.addEventListener("change", () => this.change({ vram_auto: vramAuto.checked }));
+            limits.append(this.row("显存自适应", vramAuto));
+        }
         this.element.append(limits);
         this.status = element("div", "preset-status", this.t("正在计算…")); this.status.setAttribute("role", "status"); this.element.append(this.status);
         this.refresh();
@@ -187,9 +192,11 @@ class ResolutionPanel extends Panel {
         try {
             const payload = Object.fromEntries(["mode", "profile", "width", "height", "megapixels", "fit"].map(key => [key, this.value(key)]));
             payload.alignment = this.value("alignment") ?? "auto";
+            const vramAuto = Boolean(this.value("vram_auto"));
+            if (vramAuto) payload.vram_auto = true;
             let output, entry;
             const hasPreset = this.node.inputs?.find(input => input.name === "preset")?.link != null;
-            if (hasPreset || payload.mode === "reference") {
+            if (hasPreset || payload.mode === "reference" || vramAuto) {
                 const root = this.node.graph.rootGraph ?? this.node.graph;
                 ({ output } = await previewPrompt(root));
                 entry = Object.entries(output).find(([id]) => {
@@ -197,6 +204,22 @@ class ResolutionPanel extends Panel {
                     for (const parent of path) graph = graph?.getNodeById(parent)?.subgraph;
                     return graph?.getNodeById(local) === this.node;
                 })?.[1];
+                if (vramAuto && output) {
+                    const modelRefs = [];
+                    let usesCfg = false, isLayered = false, hasMultiRef = false;
+                    for (const n of Object.values(output)) {
+                        const ct = n?.class_type, inp = n?.inputs;
+                        if (!ct || !inp) continue;
+                        if (["KSampler", "KSamplerAdvanced", "CFGGuider", "DualCFGGuider"].includes(ct) && typeof inp.cfg === "number" && inp.cfg > 1.05) usesCfg = true;
+                        if (ct === "EmptyQwenImageLayeredLatentImage") isLayered = true;
+                        if (["ReferenceMultiLatent", "ReferenceLatent", "TextEncodeQwenImage21", "TextEncodeMOSSImageEdit", "TextEncodeMingImageEdit", "MiniMaxH3ImageConditioning"].includes(ct)) hasMultiRef = true;
+                        for (const field of ["unet_name", "ckpt_name", "clip_name", "clip_name1", "clip_name2", "vae_name"]) {
+                            if (typeof inp[field] === "string" && inp[field]) modelRefs.push({ classType: ct, field, value: inp[field] });
+                        }
+                    }
+                    payload.model_refs = modelRefs;
+                    payload.vram_hints = { usesCfg, isMultiRef: hasMultiRef && payload.mode === "reference", isLayered };
+                }
             }
             if (hasPreset) {
                 const link = entry?.inputs?.preset, source = Array.isArray(link) ? output[link[0]] : null;

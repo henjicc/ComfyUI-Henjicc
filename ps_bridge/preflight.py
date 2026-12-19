@@ -6,6 +6,8 @@ from collections.abc import Callable, Mapping
 import re
 from typing import Any
 
+from ..image.vram_budget import estimate_prompt_vram_budget
+
 _MODEL_TOKEN_RE = re.compile(r"[a-z0-9]+")
 _GENERIC_MODEL_TOKENS = frozenset({"safetensors", "ckpt", "pt", "pth", "bin", "gguf", "onnx", "model"})
 _MAX_AVAILABLE_OPTIONS = 50
@@ -181,8 +183,11 @@ def _resolve_model_option(value: str, options: list[str]) -> tuple[bool, str | N
 def run_preflight(
     requirements: Mapping[str, Any] | None,
     *,
+    prompt: Mapping[str, Any] | None = None,
     object_info_provider: Callable[[str], Any] | Mapping[str, Any] | None = None,
     node_mappings: Mapping[str, Any] | None = None,
+    vram_info: Mapping[str, int] | None = None,
+    file_size_resolver: Callable[[str, str, str], int] | None = None,
 ) -> dict[str, Any]:
     """Validate workflow node classes and model references against installed ComfyUI nodes."""
     if requirements is None:
@@ -285,9 +290,35 @@ def run_preflight(
                     }
                 )
 
+    resolved_model_refs: list[dict[str, str]] = []
+    for ref in model_refs:
+        if not isinstance(ref, Mapping):
+            continue
+        cls_t = ref.get("classType")
+        fld = ref.get("field")
+        val = ref.get("value")
+        if isinstance(cls_t, str) and isinstance(fld, str) and isinstance(val, str) and val:
+            resolved_model_refs.append({
+                "classType": cls_t,
+                "field": fld,
+                "value": path_remaps.get(val, val),
+            })
+
+    raw_hints = requirements.get("vramHints")
+    vram_hints = raw_hints if isinstance(raw_hints, Mapping) else None
+    vram_budget = estimate_prompt_vram_budget(
+        prompt=prompt if isinstance(prompt, Mapping) else None,
+        model_refs=resolved_model_refs,
+        node_classes=node_classes,
+        hints=vram_hints,
+        vram_info=vram_info,
+        file_size_resolver=file_size_resolver,
+    )
+
     return {
         "ok": (not missing_nodes) and (not missing_models),
         "missingNodes": missing_nodes,
         "missingModels": missing_models,
         "pathRemaps": path_remaps,
+        "vramBudget": vram_budget,
     }

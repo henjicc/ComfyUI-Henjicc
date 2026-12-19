@@ -29,6 +29,7 @@ from .protocol import (
     validate_workflow_id,
 )
 from .security import check_ps_request
+from .telemetry import collect_system_telemetry
 from .workflow_store import PsWorkflowStore
 
 log = logging.getLogger(__name__)
@@ -150,7 +151,10 @@ def register_ps_bridge_routes(
             raise web.HTTPForbidden(text="无法获取用户工作流存储目录")
         return PsWorkflowStore(root)
 
-    def run_preflight_sync(requirements: Mapping[str, Any]) -> dict[str, Any]:
+    def run_preflight_sync(
+        requirements: Mapping[str, Any],
+        prompt: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         node_mappings = node_mappings_provider() if node_mappings_provider is not None else None
         try:
             import folder_paths
@@ -163,11 +167,13 @@ def register_ps_bridge_routes(
             with cache_helper:
                 return run_preflight(
                     requirements,
+                    prompt=prompt,
                     object_info_provider=object_info_provider,
                     node_mappings=node_mappings,
                 )
         return run_preflight(
             requirements,
+            prompt=prompt,
             object_info_provider=object_info_provider,
             node_mappings=node_mappings,
         )
@@ -226,9 +232,16 @@ def register_ps_bridge_routes(
                 "rawOutputTransfer": True,
                 "svgOutput": True,
                 "jobsApi": True,
+                "telemetry": True,
             },
             headers={"Cache-Control": "no-store"},
         )
+
+    @server.routes.get(PREFIX + "/telemetry")
+    @endpoint()
+    async def telemetry(request: web.BaseRequest) -> web.Response:
+        data = await run_limited(collect_system_telemetry, server)
+        return web.json_response(data, headers={"Cache-Control": "no-store"})
 
     @server.routes.head(PREFIX + "/blob/{sha256}")
     @endpoint()
@@ -326,7 +339,9 @@ def register_ps_bridge_routes(
         data = await _read_bounded_json(request, MAX_WORKFLOW_BYTES)
         if not isinstance(data, dict) or not isinstance(data.get("requirements"), dict):
             raise ValueError("请求体必须包含 requirements 对象")
-        result = await run_limited(run_preflight_sync, data["requirements"])
+        raw_prompt = data.get("prompt")
+        prompt_arg = raw_prompt if isinstance(raw_prompt, Mapping) else None
+        result = await run_limited(run_preflight_sync, data["requirements"], prompt_arg)
         return web.json_response(result, headers={"Cache-Control": "no-store"})
 
     @server.routes.get(PREFIX + "/output")

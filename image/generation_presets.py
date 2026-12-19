@@ -35,13 +35,16 @@ def number(value, name, low, high, integer=False):
 
 
 def resolution(mode="preset", profile="qwen21", width=2048, height=2048,
-               megapixels=4.2, fit=True, preset=None, image_size=None, alignment="auto"):
+               megapixels=4.2, fit=True, preset=None, image_size=None, alignment="auto",
+               max_side_override=None):
     if mode not in ("preset", "custom", "reference") or profile not in PROFILES or type(fit) is not bool:
         raise ValueError("尺寸模式无效 / Invalid sizing mode")
     number(width, "width", 8, 65536, True)
     number(height, "height", 8, 65536, True)
     number(megapixels, "megapixels", .001, 64)
     grid, max_side, max_pixels = PROFILES[profile]
+    if max_side_override is not None:
+        max_side = min(max_side, int(number(max_side_override, "max_side_override", 64, 65536, True)))
     if alignment not in ("auto", "2", "8", "16", "32"):
         raise ValueError("尺寸对齐倍数无效 / Invalid dimension alignment")
     if alignment != "auto":

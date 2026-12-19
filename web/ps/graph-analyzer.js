@@ -117,6 +117,7 @@ const INTERNAL_SKIP_PARAM_FIELDS = new Set([
     "svg_text",
     "role_name",
     "save_to_disk",
+    "vram_auto",
 ]);
 
 const SAMPLER_OR_GUIDER_CLASSES = new Set([

@@ -1023,6 +1023,57 @@ class TestPsBridgeRoutes(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(r_chunked_big.status, 413)
 
+    async def test_telemetry_route_and_preflight_vram_budget(self):
+        r_cap = await self.client.get("/henjicc/ps/capabilities")
+        self.assertEqual(r_cap.status, 200)
+        cap = await r_cap.json()
+        self.assertTrue(cap["telemetry"])
+
+        r_tel = await self.client.get("/henjicc/ps/telemetry")
+        self.assertEqual(r_tel.status, 200)
+        tel = await r_tel.json()
+        self.assertIsInstance(tel, dict)
+
+        vram_mod = importlib.import_module(_PACKAGE_NAME + ".image.vram_budget")
+        gib = 1024 ** 3
+        light_24g = vram_mod.compute_vram_resolution_budget(
+            vram_total_bytes=24 * gib,
+            vram_reserved_bytes=4 * gib,
+            unet_bytes=int(6.1 * gib),
+            uses_cfg=False,
+        )
+        heavy_24g = vram_mod.compute_vram_resolution_budget(
+            vram_total_bytes=24 * gib,
+            vram_reserved_bytes=4 * gib,
+            unet_bytes=int(13.5 * gib),
+            uses_cfg=False,
+        )
+        small_8g = vram_mod.compute_vram_resolution_budget(
+            vram_total_bytes=8 * gib,
+            unet_bytes=int(6.1 * gib),
+            uses_cfg=False,
+        )
+        self.assertGreaterEqual(light_24g["safeMegapixels"], 4.0)
+        self.assertLess(heavy_24g["safeMegapixels"], light_24g["safeMegapixels"])
+        self.assertLessEqual(small_8g["safeMegapixels"], 1.2)
+
+        preflight_res = preflight_mod.run_preflight(
+            {
+                "nodeClasses": ["UNETLoader", "KSampler"],
+                "modelRefs": [{"classType": "UNETLoader", "field": "unet_name", "value": "demo_int8.safetensors"}],
+            },
+            prompt={
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "demo_int8.safetensors"}},
+                "2": {"class_type": "KSampler", "inputs": {"cfg": 1.0}},
+            },
+            object_info_provider={"UNETLoader": {"input": {"required": {"unet_name": [["demo_int8.safetensors"]]}}}, "KSampler": {"input": {}}},
+            vram_info={"vramTotalBytes": 24 * gib, "vramReservedBytes": 4 * gib, "ramTotalBytes": 64 * gib},
+            file_size_resolver=lambda _c, _f, _v: int(6.1 * gib),
+        )
+        self.assertTrue(preflight_res["ok"])
+        self.assertEqual(preflight_res["vramBudget"]["unetBytes"], int(6.1 * gib))
+        self.assertGreaterEqual(preflight_res["vramBudget"]["safeMegapixels"], 4.0)
+
 
 class TestSvgSanitizerSecurity(unittest.TestCase):
     def test_rejects_doctype_xxe_and_billion_laughs(self):

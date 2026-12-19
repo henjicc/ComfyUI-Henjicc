@@ -84,6 +84,21 @@ class PresetTests(unittest.TestCase):
                 self.assertEqual(result["width"] % 32, 0)
                 self.assertEqual(result["height"] % 32, 0)
 
+    def test_max_side_override_caps_long_edge_proportionally(self):
+        result = presets.resolution(
+            mode="custom",
+            profile="general",
+            width=3152,
+            height=5328,
+            megapixels=4.2,
+            alignment="16",
+            max_side_override=2688,
+        )
+        self.assertLessEqual(result["height"], 2688)
+        self.assertLessEqual(result["width"] * result["height"], 4_200_000)
+        self.assertEqual(result["width"] % 16, 0)
+        self.assertEqual(result["height"] % 16, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
