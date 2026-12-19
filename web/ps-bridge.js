@@ -76,13 +76,82 @@ function extractDeepLinkWorkflowId(search) {
     }
 }
 
+// Capture the deep-link query param immediately at module load time so a router
+// rewrite during ComfyUI bootstrap cannot drop `?henjicc_open=...`.
+const INITIAL_DEEP_LINK_WORKFLOW_ID =
+    typeof window !== "undefined" ? extractDeepLinkWorkflowId(window.location?.search ?? "") : "";
+
+function sanitizeWorkflowFilename(name) {
+    const trimmed = typeof name === "string" ? name.trim() : "";
+    if (!trimmed) return "workflow";
+    const cleaned = trimmed.replace(/[\\/:*?"<>|]/g, "_").replace(/^[. ]+|[. ]+$/g, "");
+    return cleaned || "workflow";
+}
+
+async function waitForComfyStartupRestore(timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    const isStartupSettled = () => {
+        const wfStore = app?.extensionManager?.workflow;
+        const hasTabsRestored = typeof wfStore?.tabsRestored === "boolean";
+        const hasSpinner = typeof app?.extensionManager?.spinner === "boolean";
+        if (hasTabsRestored && wfStore.tabsRestored !== true) return false;
+        if (hasSpinner && app.extensionManager.spinner !== false) return false;
+        if (wfStore?.isBusy === true) return false;
+        return true;
+    };
+
+    while (Date.now() < deadline) {
+        if (isStartupSettled()) {
+            // Yield briefly so trailing startup-restore microtasks finish before
+            // we activate our target workflow tab.
+            await new Promise(resolve => setTimeout(resolve, 120));
+            if (isStartupSettled()) return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+}
+
+async function resolvePersistedHenjiWorkflow(nameOrId) {
+    const wfStore = app?.extensionManager?.workflow;
+    if (!wfStore) return null;
+    try {
+        await wfStore.syncWorkflows?.();
+    } catch {
+        // Non-fatal: fall back to direct graph load if listing fails.
+    }
+    const safeName = sanitizeWorkflowFilename(nameOrId);
+    const candidates = [`workflows/痕迹AI/${safeName}.json`, `痕迹AI/${safeName}.json`];
+    if (typeof wfStore.getWorkflowByPath === "function") {
+        for (const candidate of candidates) {
+            const match = wfStore.getWorkflowByPath(candidate);
+            if (match) return match;
+        }
+    }
+    if (Array.isArray(wfStore.workflows)) {
+        const suffix = `/痕迹AI/${safeName}.json`;
+        return (
+            wfStore.workflows.find(
+                item =>
+                    typeof item?.path === "string" &&
+                    (item.path.endsWith(suffix) || item.path === `痕迹AI/${safeName}.json`),
+            ) ?? null
+        );
+    }
+    return null;
+}
+
 async function openDeepLinkWorkflowIfPresent() {
     if (deepLinkHandled || typeof window === "undefined") return;
-    const workflowId = extractDeepLinkWorkflowId(window.location?.search ?? "");
+    const workflowId = INITIAL_DEEP_LINK_WORKFLOW_ID || extractDeepLinkWorkflowId(window.location?.search ?? "");
     if (!workflowId) return;
     deepLinkHandled = true;
 
     try {
+        // Wait for ComfyUI's own `bootstrap/workflow-restore` (which restores the
+        // user's previous tabs after `app.setup()`) so our graph is not immediately
+        // overwritten by the previously active workflow.
+        await waitForComfyStartupRestore();
+
         const response = await api.fetchApi(`/henjicc/ps/workflows/${encodeURIComponent(workflowId)}`, {
             method: "GET",
         });
@@ -95,8 +164,10 @@ async function openDeepLinkWorkflowIfPresent() {
             showToast("warn", t("该工作流不含画布数据，无法在 ComfyUI 中打开"));
             return;
         }
+        const displayName = pkg.name || workflowId;
+        const persistedWorkflow = await resolvePersistedHenjiWorkflow(displayName);
         if (typeof app?.loadGraphData === "function") {
-            await app.loadGraphData(uiWorkflow, true, true, pkg.name || workflowId);
+            await app.loadGraphData(uiWorkflow, true, true, persistedWorkflow ?? displayName);
         }
         try {
             const nextUrl = new URL(window.location.href);
@@ -105,7 +176,7 @@ async function openDeepLinkWorkflowIfPresent() {
         } catch {
             // Ignore restricted history state updates.
         }
-        showToast("success", t("已在 ComfyUI 中打开：{name}", { name: pkg.name || workflowId }));
+        showToast("success", t("已在 ComfyUI 中打开：{name}", { name: displayName }));
     } catch (error) {
         showToast(
             "error",
@@ -586,10 +657,9 @@ app.registerExtension({
             },
         });
 
-        // Support deep-link `?henjicc_open=<workflow_id>` from the desktop installer.
-        setTimeout(() => {
-            void openDeepLinkWorkflowIfPresent();
-        }, 450);
+        // Support deep-link `?henjicc_open=<workflow_id>` from the desktop installer
+        // after ComfyUI completes its startup tab restoration.
+        void openDeepLinkWorkflowIfPresent();
     },
 
     afterConfigureGraph() {
