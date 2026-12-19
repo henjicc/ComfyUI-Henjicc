@@ -109,7 +109,7 @@ const OUTPUT_ROLE_LABELS = {
 };
 
 const BRAND_LOGO_PATH =
-    "M0.00,159.30 L0.00,638.30 L159.30,797.60 L769.04,797.60 L691.44,720.00 L191.44,720.00 L77.60,606.16 L77.60,191.44 L191.44,77.60 L691.44,77.60 L769.04,0.00 L159.30,0.00 Z M130.00,213.14 L130.00,584.46 L213.14,667.60 L455.19,667.60 L377.59,590.00 L245.29,590.00 L207.60,552.31 L207.60,245.29 L245.29,207.60 L377.59,207.60 L455.19,130.00 L213.14,130.00 Z M529.30,130.00 L260.50,398.80 L529.30,667.60 L639.04,667.60 L370.24,398.80 L639.04,130.00 Z";
+    "M140.0000,662.0101 L217.9899,740.0000 L535.1472,740.0000 L455.1472,660.0000 L251.1270,660.0000 L220.0000,628.8730 L220.0000,251.1270 L251.1270,220.0000 L455.1472,220.0000 L535.1472,140.0000 L217.9899,140.0000 L140.0000,217.9899 Z M160.0000,880.0000 L760.0000,880.0000 L680.0000,800.0000 L193.1371,800.0000 L80.0000,686.8629 L80.0000,193.1371 L193.1371,80.0000 L680.0000,80.0000 L760.0000,0.0000 L160.0000,0.0000 L0.0000,160.0000 L0.0000,720.0000 Z M620.0000,740.0000 L733.1371,740.0000 L433.1371,440.0000 L733.1371,140.0000 L620.0000,140.0000 L320.0000,440.0000 Z";
 
 const INCOMPAT_REASON_MESSAGES = {
     empty: "当前画布为空",
@@ -126,12 +126,12 @@ export function getCompatibilityMessageKey(compatibility) {
 
 function createBrandLogoIcon(className = "") {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 820 820");
+    svg.setAttribute("viewBox", "0 0 880 880");
     svg.setAttribute("fill", "currentColor");
     svg.setAttribute("aria-hidden", "true");
     if (className) svg.setAttribute("class", className);
     const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    group.setAttribute("transform", "translate(25.48 11.2)");
+    group.setAttribute("transform", "translate(60 0)");
     const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
     path.setAttribute("d", BRAND_LOGO_PATH);
     group.append(path);

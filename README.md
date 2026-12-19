@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="./assets/brand-tile.svg" alt="ComfyUI-Henjicc" width="64" height="64" />
+</p>
+
 # ComfyUI-Henjicc · 痕继痕迹
 
 面向 ComfyUI 图片、视频和音频工作流的自定义节点包。把素材选择、提示词引用、参考图处理和尺寸设置集中起来，配合原生节点完成生成与编辑。

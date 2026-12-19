@@ -19,3 +19,4 @@ Documentation = "https://github.com/henjicc/ComfyUI-Henjicc/blob/main/README.md"
 [tool.comfy]
 PublisherId = "henjicc"
 DisplayName = "ComfyUI-Henjicc · 痕继痕迹"
+Icon = "https://raw.githubusercontent.com/henjicc/ComfyUI-Henjicc/main/assets/icon.svg"

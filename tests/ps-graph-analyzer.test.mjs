@@ -586,6 +586,7 @@ test("bilingual translator and extension files adhere to security and ComfyUI No
     }
     assert.ok(bridgeSrc.includes('icon: "henjicc-brand-icon"'));
     assert.ok(cssSrc.includes(".henjicc-brand-icon"));
+    assert.ok(cssSrc.includes("viewBox='0 0 880 880'") && uiSrc.includes('viewBox", "0 0 880 880"'));
     assert.ok(bridgeSrc.includes("registerSidebarTab"));
     assert.ok(bridgeSrc.includes("getSelectionToolboxCommands"));
     assert.ok(

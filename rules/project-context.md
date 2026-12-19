@@ -27,6 +27,7 @@ template_state: ready
 | `text/omni.py`、`text/omni_nodes.py` | 本地 Qwen2.5-Omni 联合素材理解 |
 | `text/visual_prompt.py`、`text/visual_prompt_nodes.py` | Qwen3-VL 原图/视频拼图理解及提示词优化 |
 | `web/`、`locales/` | 本包节点、已授权原生 LoadImage 增强及 PS 桥接 Nodes 2.0 扩展（`web/ps-bridge.js`、`web/ps/`）的界面与中英文翻译 |
+| `assets/` | 开源品牌矢量图标（`icon.svg` 供 `[tool.comfy]` Registry 展示，`brand-tile.svg` 供 README 展示；深底 `#111827` + 新版蓝标 `#09A8F7`） |
 | `tests/` | 节点计算、边界、请求安全及前端交互回归 |
 | `rules/ps-co-dev.md` | 与 Photoshop 插件仓 `henji-ai-ps` 的双仓协作与 Henji Bridge v1 协议同步规范 |
 | `rules/private-content.md`、`.githooks/pre-commit` | 开源隐私门禁、本地三层目录保护与 CI 全量扫描（`.github/workflows/privacy-check.yml`） |
@@ -47,6 +48,7 @@ template_state: ready
 - Qwen3-VL 助手使用完整语言模型的图片路径，视频拼图不能称为原生视频推理。输出素材只更新提示词，保留引用、音频及预设；自动任务依据真实下游连接参与缓存。
 - Omni 助手仅加载预先准备的本地模型，不自动下载或安装依赖；可选依赖及模型目录见 README。
 - 控件状态通过宿主历史事务更新，撤销后操作当前实例；视图挂载身份不持久化。中英文界面跟随 `Comfy.Locale`，内部 ID、设置 ID 和用户内容不翻译。
+- 品牌图标统一采用 `760×880` 新版几何：ComfyUI 侧边栏与 PS 桥接面板标题图标沿用宿主原生单色（`currentColor` / `var(--ps-fg)`），不染亮色避免喧宾夺主；Registry 商店图标使用满铺方形深底蓝标（`assets/icon.svg`）。
 
 ## 开发与集成入口
 
