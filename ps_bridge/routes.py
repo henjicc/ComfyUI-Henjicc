@@ -88,7 +88,36 @@ def register_ps_bridge_routes(
         server = PromptServer.instance
 
     semaphore = asyncio.Semaphore(4)
+    upload_semaphore = asyncio.Semaphore(4)
     blob_stores: dict[str, PsBlobStore] = {}
+
+    async def run_limited(fn: Callable[..., Any], *args: Any) -> Any:
+        """Run blocking work in a worker thread, holding the semaphore until the worker thread truly exits."""
+        await semaphore.acquire()
+        loop = asyncio.get_running_loop()
+        released = False
+
+        def _release_once() -> None:
+            nonlocal released
+            if not released:
+                released = True
+                semaphore.release()
+
+        def _worker() -> Any:
+            try:
+                return fn(*args)
+            finally:
+                try:
+                    loop.call_soon_threadsafe(_release_once)
+                except RuntimeError:
+                    pass
+
+        try:
+            task = asyncio.ensure_future(asyncio.to_thread(_worker))
+        except BaseException:
+            _release_once()
+            raise
+        return await task
 
     def get_input_dir() -> str:
         if input_dir_provider is not None:
@@ -195,6 +224,7 @@ def register_ps_bridge_routes(
                 "workflowSync": True,
                 "preflight": True,
                 "rawOutputTransfer": True,
+                "svgOutput": True,
                 "jobsApi": True,
             },
             headers={"Cache-Control": "no-store"},
@@ -205,8 +235,7 @@ def register_ps_bridge_routes(
     async def head_blob(request: web.BaseRequest) -> web.Response:
         digest = validate_sha256(request.match_info.get("sha256", ""))
         store = get_blob_store()
-        async with semaphore:
-            exists = await asyncio.to_thread(store.has_blob, digest)
+        exists = await run_limited(store.has_blob, digest)
         if not exists:
             return web.Response(status=404, headers={"Cache-Control": "no-store"})
         return web.Response(
@@ -227,31 +256,30 @@ def register_ps_bridge_routes(
         expected_sha = request.headers.get(HEADER_SHA256)
         expected_sha = expected_sha.strip() if expected_sha is not None and expected_sha.strip() else None
 
-        body = await _read_bounded_bytes(request, MAX_BLOB_BYTES)
-        store = get_blob_store()
+        async with upload_semaphore:
+            body = await _read_bounded_bytes(request, MAX_BLOB_BYTES)
+            store = get_blob_store()
 
-        if content_type == "application/octet-stream":
-            fmt = (request.headers.get(HEADER_FORMAT) or "").strip().lower()
-            width = _parse_positive_int_header(request, HEADER_WIDTH)
-            height = _parse_positive_int_header(request, HEADER_HEIGHT)
+            if content_type == "application/octet-stream":
+                fmt = (request.headers.get(HEADER_FORMAT) or "").strip().lower()
+                width = _parse_positive_int_header(request, HEADER_WIDTH)
+                height = _parse_positive_int_header(request, HEADER_HEIGHT)
 
-            def _store_raw() -> tuple[str, str, bool]:
-                digest_preview = hashlib.sha256(body).hexdigest()
-                was_cached = store.peek_blob(digest_preview)
-                sha256, input_path = store.put_raw_blob(body, fmt, width, height, expected_sha)
-                return sha256, input_path, was_cached
+                def _store_raw() -> tuple[str, str, bool]:
+                    digest_preview = hashlib.sha256(body).hexdigest()
+                    was_cached = store.peek_blob(digest_preview)
+                    sha256, input_path = store.put_raw_blob(body, fmt, width, height, expected_sha)
+                    return sha256, input_path, was_cached
 
-            async with semaphore:
-                sha256, input_path, was_cached = await asyncio.to_thread(_store_raw)
-        else:
-            def _store_encoded() -> tuple[str, str, bool]:
-                digest_preview = hashlib.sha256(body).hexdigest()
-                was_cached = store.peek_blob(digest_preview)
-                sha256, input_path = store.put_encoded_blob(body, expected_sha)
-                return sha256, input_path, was_cached
+                sha256, input_path, was_cached = await run_limited(_store_raw)
+            else:
+                def _store_encoded() -> tuple[str, str, bool]:
+                    digest_preview = hashlib.sha256(body).hexdigest()
+                    was_cached = store.peek_blob(digest_preview)
+                    sha256, input_path = store.put_encoded_blob(body, expected_sha)
+                    return sha256, input_path, was_cached
 
-            async with semaphore:
-                sha256, input_path, was_cached = await asyncio.to_thread(_store_encoded)
+                sha256, input_path, was_cached = await run_limited(_store_encoded)
 
         return web.json_response(
             {"sha256": sha256, "inputPath": input_path, "cached": was_cached},
@@ -265,8 +293,7 @@ def register_ps_bridge_routes(
     @endpoint()
     async def list_workflows(request: web.BaseRequest) -> web.Response:
         store = get_workflow_store(request)
-        async with semaphore:
-            summaries = await asyncio.to_thread(store.list_summaries)
+        summaries = await run_limited(store.list_summaries)
         return web.json_response({"workflows": summaries}, headers={"Cache-Control": "no-store"})
 
     @server.routes.get(PREFIX + "/workflows/{id}")
@@ -274,8 +301,7 @@ def register_ps_bridge_routes(
     async def get_workflow(request: web.BaseRequest) -> web.Response:
         workflow_id = validate_workflow_id(request.match_info.get("id", ""))
         store = get_workflow_store(request)
-        async with semaphore:
-            pkg = await asyncio.to_thread(store.get, workflow_id)
+        pkg = await run_limited(store.get, workflow_id)
         return web.json_response(pkg, headers={"Cache-Control": "no-store"})
 
     @server.routes.post(PREFIX + "/workflows")
@@ -283,8 +309,7 @@ def register_ps_bridge_routes(
     async def save_workflow(request: web.BaseRequest) -> web.Response:
         data = await _read_bounded_json(request, MAX_WORKFLOW_BYTES)
         store = get_workflow_store(request)
-        async with semaphore:
-            saved = await asyncio.to_thread(store.save, data)
+        saved = await run_limited(store.save, data)
         return web.json_response(saved, headers={"Cache-Control": "no-store"})
 
     @server.routes.delete(PREFIX + "/workflows/{id}")
@@ -292,8 +317,7 @@ def register_ps_bridge_routes(
     async def delete_workflow(request: web.BaseRequest) -> web.Response:
         workflow_id = validate_workflow_id(request.match_info.get("id", ""))
         store = get_workflow_store(request)
-        async with semaphore:
-            await asyncio.to_thread(store.delete, workflow_id)
+        await run_limited(store.delete, workflow_id)
         return web.json_response({"ok": True, "id": workflow_id}, headers={"Cache-Control": "no-store"})
 
     @server.routes.post(PREFIX + "/preflight")
@@ -302,8 +326,7 @@ def register_ps_bridge_routes(
         data = await _read_bounded_json(request, MAX_WORKFLOW_BYTES)
         if not isinstance(data, dict) or not isinstance(data.get("requirements"), dict):
             raise ValueError("请求体必须包含 requirements 对象")
-        async with semaphore:
-            result = await asyncio.to_thread(run_preflight_sync, data["requirements"])
+        result = await run_limited(run_preflight_sync, data["requirements"])
         return web.json_response(result, headers={"Cache-Control": "no-store"})
 
     @server.routes.get(PREFIX + "/output")
@@ -316,29 +339,38 @@ def register_ps_bridge_routes(
 
         if folder_type not in OUTPUT_FOLDER_TYPES:
             raise ValueError(f"不支持的输出目录类型: {folder_type}")
-        if target_format not in OUTPUT_FORMATS:
+        if target_format != "raw" and target_format not in OUTPUT_FORMATS:
             raise ValueError(f"不支持的输出格式: {target_format}")
 
         folder_root = get_dir_by_type(folder_type)
         if not folder_root:
             raise ValueError("输出目录不可用")
 
-        async with semaphore:
-            payload, content_type, width, height = await asyncio.to_thread(
-                PsBlobStore.read_output_image,
-                folder_root,
-                subfolder,
-                filename,
-                target_format,
-            )
+        payload, content_type, width, height, resolved_format = await run_limited(
+            PsBlobStore.read_output_image_with_format,
+            folder_root,
+            subfolder,
+            filename,
+            target_format,
+        )
 
+        headers = {
+            HEADER_WIDTH: str(width),
+            HEADER_HEIGHT: str(height),
+            HEADER_FORMAT: resolved_format,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if resolved_format == "svg":
+            headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+            return web.Response(
+                body=payload,
+                content_type=content_type,
+                charset="utf-8",
+                headers=headers,
+            )
         return web.Response(
             body=payload,
             content_type=content_type,
-            headers={
-                HEADER_WIDTH: str(width),
-                HEADER_HEIGHT: str(height),
-                HEADER_FORMAT: target_format,
-                "Cache-Control": "no-store",
-            },
+            headers=headers,
         )

@@ -18,40 +18,34 @@ from .protocol import (
     MAX_BLOB_BYTES,
     MAX_IMAGE_EDGE,
     MAX_IMAGE_PIXELS,
+    MAX_SVG_BYTES,
     RAW_FORMATS,
     validate_sha256,
 )
+from .svg_sanitize import sanitize_svg_bytes
 
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"})
-OUTPUT_FORMATS = frozenset({"png", *RAW_FORMATS.keys()})
+SVG_EXTENSIONS = frozenset({".svg"})
+OUTPUT_FORMATS = frozenset({"png", "svg", *RAW_FORMATS.keys()})
 MAX_OUTPUT_FILE_BYTES = 128 * 1024 * 1024
 
-_PIL_LIMIT_LOCK = threading.Lock()
-
-
 def _open_image_guarded(source: BytesIO | Path) -> Image.Image:
-    """Open and verify image headers with Image.MAX_IMAGE_PIXELS enforced."""
-    with _PIL_LIMIT_LOCK:
-        previous_limit = Image.MAX_IMAGE_PIXELS
-        Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
-        try:
-            with Image.open(source) as img:
-                width, height = img.size
-                if not (1 <= width <= MAX_IMAGE_EDGE and 1 <= height <= MAX_IMAGE_EDGE):
-                    raise ValueError(f"图像尺寸超出允许范围（1-{MAX_IMAGE_EDGE}）: {width}x{height}")
-                if width * height > MAX_IMAGE_PIXELS:
-                    raise ValueError(f"图像总像素超出上限（{MAX_IMAGE_PIXELS}）: {width}x{height}")
-                src_format = img.format
-                img.load()
-                if img.getexif().get(274) in {2, 3, 4, 5, 6, 7, 8}:
-                    transposed = ImageOps.exif_transpose(img)
-                    transposed.format = src_format
-                    return transposed
-                copied = img.copy()
-                copied.format = src_format
-                return copied
-        finally:
-            Image.MAX_IMAGE_PIXELS = previous_limit
+    """Open and verify image headers before decoding pixels, without mutating process-global PIL limits."""
+    with Image.open(source) as img:
+        width, height = img.size
+        if not (1 <= width <= MAX_IMAGE_EDGE and 1 <= height <= MAX_IMAGE_EDGE):
+            raise ValueError(f"图像尺寸超出允许范围（1-{MAX_IMAGE_EDGE}）: {width}x{height}")
+        if width * height > MAX_IMAGE_PIXELS:
+            raise ValueError(f"图像总像素超出上限（{MAX_IMAGE_PIXELS}）: {width}x{height}")
+        src_format = img.format
+        img.load()
+        if img.getexif().get(274) in {2, 3, 4, 5, 6, 7, 8}:
+            transposed = ImageOps.exif_transpose(img)
+            transposed.format = src_format
+            return transposed
+        copied = img.copy()
+        copied.format = src_format
+        return copied
 
 
 def _normalize_png_mode(img: Image.Image) -> Image.Image:
@@ -103,6 +97,7 @@ class PsBlobStore:
         self.max_bytes = max_bytes
         self.max_files = max_files
         self._touch_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
         self._last_touch_ns = 0
 
     def _next_touch_ns(self) -> int:
@@ -142,29 +137,31 @@ class PsBlobStore:
     def peek_blob(self, sha256: str) -> bool:
         """Check cache presence without touching LRU timestamp."""
         digest = validate_sha256(sha256)
-        path = self._blob_path(digest)
-        if not path.is_file():
-            return False
-        try:
-            resolved = path.resolve(strict=True)
-        except OSError:
-            return False
-        return resolved.is_relative_to(self.cache_dir) and resolved.parent == self.cache_dir
+        with self._cache_lock:
+            path = self._blob_path(digest)
+            if not path.is_file():
+                return False
+            try:
+                resolved = path.resolve(strict=True)
+            except OSError:
+                return False
+            return resolved.is_relative_to(self.cache_dir) and resolved.parent == self.cache_dir
 
     def has_blob(self, sha256: str) -> bool:
         """Return True if blob is cached, updating mtime for LRU tracking."""
         digest = validate_sha256(sha256)
-        path = self._blob_path(digest)
-        if not path.is_file():
-            return False
-        try:
-            resolved = path.resolve(strict=True)
-        except OSError:
-            return False
-        if not resolved.is_relative_to(self.cache_dir) or resolved.parent != self.cache_dir:
-            return False
-        self._touch(resolved)
-        return True
+        with self._cache_lock:
+            path = self._blob_path(digest)
+            if not path.is_file():
+                return False
+            try:
+                resolved = path.resolve(strict=True)
+            except OSError:
+                return False
+            if not resolved.is_relative_to(self.cache_dir) or resolved.parent != self.cache_dir:
+                return False
+            self._touch(resolved)
+            return True
 
     def _write_png_atomic(self, img: Image.Image, digest: str) -> Path:
         cache_dir = self._ensure_cache_dir()
@@ -176,12 +173,24 @@ class PsBlobStore:
             with tmp_path.open("wb") as handle:
                 img.save(handle, format="PNG", compress_level=1)
                 handle.flush()
-            os.replace(tmp_path, target)
-            self._touch(target)
+            with self._cache_lock:
+                if target.is_file():
+                    tmp_path.unlink(missing_ok=True)
+                    self._touch(target)
+                else:
+                    try:
+                        os.replace(tmp_path, target)
+                    except PermissionError:
+                        # Content-addressed file may already exist & be open on Windows.
+                        if target.is_file():
+                            tmp_path.unlink(missing_ok=True)
+                        else:
+                            raise
+                    self._touch(target)
+                self._prune(keep=target)
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise
-        self._prune(keep=target)
         return target
 
     def _prune(self, *, keep: Path | None = None) -> None:
@@ -294,13 +303,13 @@ class PsBlobStore:
         return digest, self.relative_path(digest)
 
     @staticmethod
-    def read_output_image(
+    def read_output_image_with_format(
         folder_root: str | os.PathLike[str],
         subfolder: str | None,
         filename: str,
         target_format: str = "png",
-    ) -> tuple[bytes, str, int, int]:
-        if target_format not in OUTPUT_FORMATS:
+    ) -> tuple[bytes, str, int, int, str]:
+        if target_format != "raw" and target_format not in OUTPUT_FORMATS:
             raise ValueError(f"不支持的输出格式: {target_format}")
 
         root = Path(folder_root).resolve(strict=True)
@@ -310,51 +319,79 @@ class PsBlobStore:
             raise ValueError("输出路径超出允许目录")
         if not candidate.is_file():
             raise FileNotFoundError("输出图片不存在")
-        if candidate.suffix.lower() not in IMAGE_EXTENSIONS:
+
+        suffix = candidate.suffix.lower()
+        if target_format == "svg":
+            if suffix not in SVG_EXTENSIONS:
+                raise ValueError("输出文件不是 SVG 矢量格式")
+            with candidate.open("rb") as f:
+                raw_svg = f.read(MAX_SVG_BYTES + 1)
+            if len(raw_svg) > MAX_SVG_BYTES:
+                raise ValueError("SVG 输出文件体积超出限制")
+            sanitized, width, height = sanitize_svg_bytes(raw_svg)
+            return sanitized, "image/svg+xml", width, height, "svg"
+
+        if suffix not in IMAGE_EXTENSIONS:
             raise ValueError("不是支持的输出图片格式")
 
-        file_size = candidate.stat().st_size
-        if file_size > MAX_OUTPUT_FILE_BYTES:
+        # Single bounded read eliminates stat/open/read TOCTOU and enforces MAX_OUTPUT_FILE_BYTES.
+        with candidate.open("rb") as f:
+            raw_bytes = f.read(MAX_OUTPUT_FILE_BYTES + 1)
+        if len(raw_bytes) > MAX_OUTPUT_FILE_BYTES:
             raise ValueError("输出图片体积超出限制")
 
         if target_format == "png":
-            with _PIL_LIMIT_LOCK:
-                previous_limit = Image.MAX_IMAGE_PIXELS
-                Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
-                try:
-                    with Image.open(candidate) as header_img:
-                        width, height = header_img.size
-                        if not (1 <= width <= MAX_IMAGE_EDGE and 1 <= height <= MAX_IMAGE_EDGE):
-                            raise ValueError(
-                                f"图像尺寸超出允许范围（1-{MAX_IMAGE_EDGE}）: {width}x{height}"
-                            )
-                        if width * height > MAX_IMAGE_PIXELS:
-                            raise ValueError(
-                                f"图像总像素超出上限（{MAX_IMAGE_PIXELS}）: {width}x{height}"
-                            )
-                        src_format = (header_img.format or "").upper()
-                        needs_transpose = header_img.getexif().get(274) in {2, 3, 4, 5, 6, 7, 8}
-                finally:
-                    Image.MAX_IMAGE_PIXELS = previous_limit
+            with Image.open(BytesIO(raw_bytes)) as header_img:
+                width, height = header_img.size
+                if not (1 <= width <= MAX_IMAGE_EDGE and 1 <= height <= MAX_IMAGE_EDGE):
+                    raise ValueError(
+                        f"图像尺寸超出允许范围（1-{MAX_IMAGE_EDGE}）: {width}x{height}"
+                    )
+                if width * height > MAX_IMAGE_PIXELS:
+                    raise ValueError(
+                        f"图像总像素超出上限（{MAX_IMAGE_PIXELS}）: {width}x{height}"
+                    )
+                src_format = (header_img.format or "").upper()
+                needs_transpose = header_img.getexif().get(274) in {2, 3, 4, 5, 6, 7, 8}
             if src_format == "PNG" and not needs_transpose:
-                return candidate.read_bytes(), "image/png", width, height
+                return raw_bytes, "image/png", width, height, "png"
 
-        img = _open_image_guarded(candidate)
+        img = _open_image_guarded(BytesIO(raw_bytes))
         if target_format == "png":
             normalized = _normalize_png_mode(img)
             out = BytesIO()
             normalized.save(out, format="PNG", compress_level=1)
-            return out.getvalue(), "image/png", normalized.width, normalized.height
+            return out.getvalue(), "image/png", normalized.width, normalized.height, "png"
 
-        if target_format == "raw-rgba8":
+        effective_format = (
+            ("raw-gray8" if img.mode == "L" else "raw-rgba8")
+            if target_format == "raw"
+            else target_format
+        )
+        if effective_format == "raw-rgba8":
             converted = img.convert("RGBA")
-            return converted.tobytes(), "application/octet-stream", converted.width, converted.height
-        if target_format == "raw-rgb8":
+            return converted.tobytes(), "application/octet-stream", converted.width, converted.height, "raw-rgba8"
+        if effective_format == "raw-rgb8":
             converted = img.convert("RGB")
-            return converted.tobytes(), "application/octet-stream", converted.width, converted.height
+            return converted.tobytes(), "application/octet-stream", converted.width, converted.height, "raw-rgb8"
 
         converted = img.convert("L")
-        return converted.tobytes(), "application/octet-stream", converted.width, converted.height
+        return converted.tobytes(), "application/octet-stream", converted.width, converted.height, "raw-gray8"
+
+    @staticmethod
+    def read_output_image(
+        folder_root: str | os.PathLike[str],
+        subfolder: str | None,
+        filename: str,
+        target_format: str = "png",
+    ) -> tuple[bytes, str, int, int]:
+        payload, content_type, width, height, _resolved = PsBlobStore.read_output_image_with_format(
+            folder_root,
+            subfolder,
+            filename,
+            target_format,
+        )
+        return payload, content_type, width, height
 
 
 read_output_image = PsBlobStore.read_output_image

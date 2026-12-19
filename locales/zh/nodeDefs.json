@@ -394,6 +394,12 @@
       "mask": {
         "name": "遮罩"
       },
+      "svg": {
+        "name": "SVG 矢量"
+      },
+      "svg_text": {
+        "name": "SVG 文本"
+      },
       "layer_name": {
         "name": "图层名称"
       },
@@ -412,6 +418,12 @@
       "output_mode_invert_mask": {
         "name": "反转遮罩"
       },
+      "output_mode_layer_order": {
+        "name": "图层顺序"
+      },
+      "output_mode_layer_names": {
+        "name": "图层名称列表（逗号分隔）"
+      },
       "output_mode_save_to_disk": {
         "name": "保存到输出目录"
       },
@@ -426,6 +438,12 @@
       },
       "invert_mask": {
         "name": "反转遮罩"
+      },
+      "layer_order": {
+        "name": "图层顺序"
+      },
+      "layer_names": {
+        "name": "图层名称列表（逗号分隔）"
       },
       "save_to_disk": {
         "name": "保存到输出目录"

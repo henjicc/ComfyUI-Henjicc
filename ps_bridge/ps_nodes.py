@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 import uuid
 
@@ -23,17 +25,22 @@ from ..library.image_library import EXTENSIONS, ImageLibrary
 from .protocol import (
     BLEND_MODES,
     BLEND_MODE_SET,
+    LAYER_ORDER_MODES,
+    LAYER_ORDER_SET,
     MAX_BLOB_BYTES,
     MAX_IMAGE_EDGE,
     MAX_IMAGE_PIXELS,
+    MAX_SVG_BYTES,
     OUTPUT_ROLE_SET,
     POST_PROCESS_MODES,
     POST_PROCESS_SET,
 )
+from .svg_sanitize import extract_svg_from_text, sanitize_svg_bytes
 
 MASK_OUTPUT_ROLES = frozenset({"ps_mask", "ps_selection"})
 IMAGE_OUTPUT_ROLES = frozenset({"edit_result", "generated_layer", "rgba_cutout", "layer_stack"})
 OUTPUT_FILENAME_PREFIX = "henjicc_ps_out"
+_LAYER_NAME_SPLIT_RE = re.compile(r"[,，\r\n]+")
 
 
 def list_input_images() -> list[str]:
@@ -206,7 +213,7 @@ def _validate_image_tensor(images: Any, role: str) -> torch.Tensor:
     height, width = int(images.shape[1]), int(images.shape[2])
     if height > MAX_IMAGE_EDGE or width > MAX_IMAGE_EDGE or height * width > MAX_IMAGE_PIXELS:
         fail("输出图像尺寸超出安全上限", "Output image dimensions exceed safe bounds")
-    return images.detach().cpu().float().clamp(0.0, 1.0)
+    return torch.nan_to_num(images.detach().cpu().float(), nan=0.0, posinf=1.0, neginf=0.0).clamp_(0.0, 1.0)
 
 
 def _normalize_mask_tensor(mask: Any) -> torch.Tensor:
@@ -216,10 +223,10 @@ def _normalize_mask_tensor(mask: Any) -> torch.Tensor:
         tensor = mask.unsqueeze(0)
     elif mask.ndim == 3:
         tensor = mask
-    elif mask.ndim == 4 and mask.shape[1] == 1:
-        tensor = mask[:, 0]
     elif mask.ndim == 4 and mask.shape[-1] == 1:
         tensor = mask[..., 0]
+    elif mask.ndim == 4 and mask.shape[1] == 1:
+        tensor = mask[:, 0]
     else:
         fail("遮罩张量维度无效，应为 [B, H, W] 或 [H, W]", "Invalid mask tensor shape; expected [B, H, W] or [H, W]")
     if tensor.shape[0] < 1 or tensor.shape[1] < 1 or tensor.shape[2] < 1:
@@ -227,17 +234,24 @@ def _normalize_mask_tensor(mask: Any) -> torch.Tensor:
     height, width = int(tensor.shape[1]), int(tensor.shape[2])
     if height > MAX_IMAGE_EDGE or width > MAX_IMAGE_EDGE or height * width > MAX_IMAGE_PIXELS:
         fail("输出遮罩尺寸超出安全上限", "Output mask dimensions exceed safe bounds")
-    return tensor.detach().cpu().float().clamp(0.0, 1.0)
+    return torch.nan_to_num(tensor.detach().cpu().float(), nan=0.0, posinf=1.0, neginf=0.0).clamp_(0.0, 1.0)
 
 
-def _prepare_rgba_cutout(images: torch.Tensor, mask: torch.Tensor | None) -> torch.Tensor:
+def _prepare_rgba_cutout(
+    images: torch.Tensor,
+    mask: torch.Tensor | None,
+    *,
+    invert_mask: bool = False,
+) -> torch.Tensor:
     """Build [B, H, W, 4] RGBA cutout tensor.
 
     Convention for ``rgba_cutout``:
     - When ``mask`` is provided, ``mask`` clamped to ``[0.0, 1.0]`` supplies the alpha
-      channel directly where **white (1.0) = opaque** and **black (0.0) = transparent**.
+      channel directly where **white (1.0) = opaque** and **black (0.0) = transparent**
+      (flipped when ``invert_mask=True`` to match ComfyUI's ``LoadImage`` mask polarity).
       Spatial dimensions are resized bilinearly to match ``images`` when needed.
-    - When ``mask`` is omitted and ``images`` already has 4 channels, its alpha is preserved.
+    - When ``mask`` is omitted and ``images`` already has 4 channels, its alpha is preserved
+      (or inverted when ``invert_mask=True``).
     - When ``mask`` is omitted and ``images`` has 3 channels, an opaque alpha channel (1.0)
       is appended.
     """
@@ -245,6 +259,8 @@ def _prepare_rgba_cutout(images: torch.Tensor, mask: torch.Tensor | None) -> tor
     rgb = images[..., :3]
     if mask is None:
         if channels == 4:
+            if invert_mask:
+                return torch.cat((rgb, (1.0 - images[..., 3:4]).clamp(0.0, 1.0)), dim=-1)
             return images
         opaque = torch.ones((batch, height, width, 1), dtype=torch.float32)
         return torch.cat((rgb, opaque), dim=-1)
@@ -261,6 +277,8 @@ def _prepare_rgba_cutout(images: torch.Tensor, mask: torch.Tensor | None) -> tor
             mode="bilinear",
             align_corners=False,
         )[:, 0].clamp(0.0, 1.0)
+    if invert_mask:
+        alpha = (1.0 - alpha).clamp(0.0, 1.0)
     return torch.cat((rgb, alpha.unsqueeze(-1)), dim=-1)
 
 
@@ -280,7 +298,7 @@ def _prepare_mask_output(
         height, width = int(images.shape[1]), int(images.shape[2])
         if height < 1 or width < 1 or height > MAX_IMAGE_EDGE or width > MAX_IMAGE_EDGE or height * width > MAX_IMAGE_PIXELS:
             fail("输出图像尺寸超出安全上限", "Output image dimensions exceed safe bounds")
-        img = images.detach().cpu().float().clamp(0.0, 1.0)
+        img = torch.nan_to_num(images.detach().cpu().float(), nan=0.0, posinf=1.0, neginf=0.0).clamp_(0.0, 1.0)
         if img.shape[-1] == 1:
             mask_batch = img[..., 0]
         else:
@@ -296,13 +314,15 @@ def _prepare_mask_output(
     return mask_batch
 
 
-def _tensor_frame_to_pil(frame: torch.Tensor, is_mask: bool) -> Image.Image:
-    array = np.clip(np.rint(frame.numpy() * 255.0), 0.0, 255.0).astype(np.uint8)
+def _tensor_frame_to_pil(frame: torch.Tensor, is_mask: bool) -> tuple[Image.Image, bool]:
+    raw_np = np.nan_to_num(frame.numpy(), nan=0.0, posinf=1.0, neginf=0.0)
+    array = np.clip(np.rint(raw_np * 255.0), 0.0, 255.0).astype(np.uint8)
     if is_mask:
-        return Image.fromarray(array, mode="L")
+        return Image.fromarray(array, mode="L"), False
     if array.shape[-1] == 4:
-        return Image.fromarray(array, mode="RGBA")
-    return Image.fromarray(array, mode="RGB")
+        has_alpha = bool(np.any(array[..., 3] < 252))
+        return Image.fromarray(array, mode="RGBA"), has_alpha
+    return Image.fromarray(array, mode="RGB"), False
 
 
 def _save_png_unique(
@@ -315,16 +335,115 @@ def _save_png_unique(
     """Write PNG with compress_level=1 using exclusive creation so existing files are never overwritten."""
     folder = Path(full_output_folder)
     folder.mkdir(parents=True, exist_ok=True)
-    while True:
+    for _ in range(64):
         token = uuid.uuid4().hex[:8]
         file_name = f"{filename}_{counter:05}_{token}.png"
         target_path = folder / file_name
         try:
-            with target_path.open("xb") as handle:
-                pil_img.save(handle, format="PNG", pnginfo=metadata, compress_level=1)
-            return file_name, counter + 1
+            handle = target_path.open("xb")
         except FileExistsError:
             counter += 1
+            continue
+        try:
+            with handle:
+                pil_img.save(handle, format="PNG", pnginfo=metadata, compress_level=1)
+            return file_name, counter + 1
+        except Exception:
+            target_path.unlink(missing_ok=True)
+            raise
+    raise RuntimeError("无法生成唯一 PNG 输出文件名")
+
+
+def _save_svg_unique(
+    svg_bytes: bytes,
+    full_output_folder: str,
+    filename: str,
+    counter: int,
+) -> tuple[str, int]:
+    """Write sanitized SVG bytes using exclusive creation so existing files are never overwritten."""
+    folder = Path(full_output_folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    for _ in range(64):
+        token = uuid.uuid4().hex[:8]
+        file_name = f"{filename}_{counter:05}_{token}.svg"
+        target_path = folder / file_name
+        try:
+            handle = target_path.open("xb")
+        except FileExistsError:
+            counter += 1
+            continue
+        try:
+            with handle:
+                handle.write(svg_bytes)
+            return file_name, counter + 1
+        except Exception:
+            target_path.unlink(missing_ok=True)
+            raise
+    raise RuntimeError("无法生成唯一 SVG 输出文件名")
+
+
+def _read_svg_item(item: Any) -> bytes:
+    if isinstance(item, BytesIO) or hasattr(item, "read"):
+        pos = item.tell() if hasattr(item, "tell") else None
+        try:
+            if hasattr(item, "seek"):
+                item.seek(0)
+            raw = item.read(MAX_SVG_BYTES + 1)
+        finally:
+            if pos is not None and hasattr(item, "seek"):
+                item.seek(pos)
+        if isinstance(raw, str):
+            if len(raw) > MAX_SVG_BYTES:
+                fail("SVG 数据体积超出限制", "SVG payload exceeds maximum size limit")
+            raw_bytes = extract_svg_from_text(raw).encode("utf-8")
+            if len(raw_bytes) > MAX_SVG_BYTES:
+                fail("SVG 数据体积超出限制", "SVG payload exceeds maximum size limit")
+            return raw_bytes
+        if isinstance(raw, (bytes, bytearray, memoryview)):
+            if len(raw) > MAX_SVG_BYTES:
+                fail("SVG 数据体积超出限制", "SVG payload exceeds maximum size limit")
+            return bytes(raw)
+        fail("SVG 输入对象数据无效", "Invalid SVG input stream")
+    if isinstance(item, (bytes, bytearray, memoryview)):
+        if len(item) > MAX_SVG_BYTES:
+            fail("SVG 数据体积超出限制", "SVG payload exceeds maximum size limit")
+        return bytes(item)
+    if isinstance(item, str):
+        if len(item) > MAX_SVG_BYTES:
+            fail("SVG 数据体积超出限制", "SVG payload exceeds maximum size limit")
+        raw_bytes = extract_svg_from_text(item).encode("utf-8")
+        if len(raw_bytes) > MAX_SVG_BYTES:
+            fail("SVG 数据体积超出限制", "SVG payload exceeds maximum size limit")
+        return raw_bytes
+    fail("SVG 输入类型无效", "Invalid SVG input type")
+
+
+def _collect_svg_payloads(svg: Any, svg_text: Any) -> list[bytes]:
+    if svg is not None:
+        raw_items = getattr(svg, "data", None)
+        items = list(raw_items) if isinstance(raw_items, (list, tuple)) else [svg]
+        payloads = [_read_svg_item(item) for item in items if item is not None]
+        if payloads:
+            return payloads
+    if isinstance(svg_text, str) and svg_text.strip():
+        if len(svg_text) > MAX_SVG_BYTES:
+            fail("SVG 数据体积超出限制", "SVG payload exceeds maximum size limit")
+        raw_bytes = extract_svg_from_text(svg_text).encode("utf-8")
+        if len(raw_bytes) > MAX_SVG_BYTES:
+            fail("SVG 数据体积超出限制", "SVG payload exceeds maximum size limit")
+        return [raw_bytes]
+    fail(
+        "输出模式 svg_vector 需要连接 svg 或 svg_text 输入",
+        "Output mode svg_vector requires an svg or svg_text input",
+    )
+
+
+def _parse_layer_names(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, str):
+        fail("layer_names 必须是字符串", "layer_names must be a string")
+    return [part.strip() for part in _LAYER_NAME_SPLIT_RE.split(raw) if part.strip()]
 
 
 class HenjiccOutput(io.ComfyNode):
@@ -334,6 +453,7 @@ class HenjiccOutput(io.ComfyNode):
     def define_schema(cls) -> io.Schema:
         blend_choices = list(BLEND_MODES)
         post_choices = list(POST_PROCESS_MODES)
+        order_choices = list(LAYER_ORDER_MODES)
         return io.Schema(
             node_id="HenjiccOutput",
             display_name="PS Output",
@@ -346,6 +466,19 @@ class HenjiccOutput(io.ComfyNode):
                     "mask",
                     optional=True,
                     tooltip="Mask input for ps_mask / ps_selection, or alpha mask for rgba_cutout (white=1.0 opaque, black=0.0 transparent).",
+                ),
+                io.SVG.Input(
+                    "svg",
+                    optional=True,
+                    tooltip="SVG vector input for svg_vector mode (from native SVG or vector generator nodes).",
+                ),
+                io.String.Input(
+                    "svg_text",
+                    default="",
+                    multiline=True,
+                    optional=True,
+                    force_input=True,
+                    tooltip="Raw <svg>...</svg> string input for svg_vector mode (e.g. OmniSVG / StarVector / LLM nodes).",
                 ),
                 io.String.Input("layer_name", default="", multiline=False, optional=True),
                 io.DynamicCombo.Input(
@@ -371,6 +504,7 @@ class HenjiccOutput(io.ComfyNode):
                         io.DynamicCombo.Option(
                             "rgba_cutout",
                             [
+                                io.Boolean.Input("invert_mask", default=False, optional=True),
                                 io.Combo.Input("blend_mode", options=blend_choices, default="normal"),
                                 io.Int.Input("opacity", default=100, min=0, max=100, step=1),
                                 io.Boolean.Input("save_to_disk", default=False),
@@ -393,6 +527,21 @@ class HenjiccOutput(io.ComfyNode):
                         io.DynamicCombo.Option(
                             "layer_stack",
                             [
+                                io.Combo.Input(
+                                    "layer_order",
+                                    options=order_choices,
+                                    default="bottom_to_top",
+                                    optional=True,
+                                ),
+                                io.String.Input("layer_names", default="", multiline=False, optional=True),
+                                io.Combo.Input("blend_mode", options=blend_choices, default="normal"),
+                                io.Int.Input("opacity", default=100, min=0, max=100, step=1),
+                                io.Boolean.Input("save_to_disk", default=False),
+                            ],
+                        ),
+                        io.DynamicCombo.Option(
+                            "svg_vector",
+                            [
                                 io.Combo.Input("blend_mode", options=blend_choices, default="normal"),
                                 io.Int.Input("opacity", default=100, min=0, max=100, step=1),
                                 io.Boolean.Input("save_to_disk", default=False),
@@ -410,6 +559,8 @@ class HenjiccOutput(io.ComfyNode):
         output_mode: io.DynamicCombo.Type,
         images: torch.Tensor | None = None,
         mask: torch.Tensor | None = None,
+        svg: Any = None,
+        svg_text: str | None = None,
         layer_name: str = "",
     ) -> io.NodeOutput:
         if isinstance(output_mode, str):
@@ -429,10 +580,82 @@ class HenjiccOutput(io.ComfyNode):
 
         clean_layer_name = layer_name.strip() if isinstance(layer_name, str) else ""
 
+        folder_type = "output" if save_to_disk else "temp"
+        base_dir = folder_paths.get_output_directory() if save_to_disk else folder_paths.get_temp_directory()
+        os.makedirs(base_dir, exist_ok=True)
+
+        if role == "svg_vector":
+            blend_mode = mode_cfg.get("blend_mode", "normal")
+            if blend_mode not in BLEND_MODE_SET:
+                fail(f"不支持的混合模式：{blend_mode}", f"Unsupported blend mode: {blend_mode}")
+            opacity = mode_cfg.get("opacity", 100)
+            if type(opacity) is not int or not 0 <= opacity <= 100:
+                fail("不透明度必须是 0 到 100 的整数", "Opacity must be an integer between 0 and 100")
+
+            raw_svgs = _collect_svg_payloads(svg, svg_text)
+            sanitized_items = [sanitize_svg_bytes(raw) for raw in raw_svgs]
+            first_width, first_height = sanitized_items[0][1], sanitized_items[0][2]
+            full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
+                OUTPUT_FILENAME_PREFIX,
+                base_dir,
+                first_width,
+                first_height,
+            )
+            subfolder_norm = subfolder.replace("\\", "/")
+
+            saved_ui_entries: list[dict[str, str]] = []
+            structured_entries: list[dict[str, Any]] = []
+            total_svgs = len(sanitized_items)
+            for index, (svg_bytes, width, height) in enumerate(sanitized_items):
+                saved_filename, counter = _save_svg_unique(
+                    svg_bytes,
+                    full_output_folder,
+                    filename,
+                    counter,
+                )
+                item_layer_name = (
+                    f"{clean_layer_name} {index + 1}"
+                    if clean_layer_name and total_svgs > 1
+                    else clean_layer_name
+                )
+                saved_ui_entries.append(
+                    {
+                        "filename": saved_filename,
+                        "subfolder": subfolder_norm,
+                        "type": folder_type,
+                    }
+                )
+                structured_entries.append(
+                    {
+                        "filename": saved_filename,
+                        "subfolder": subfolder_norm,
+                        "type": folder_type,
+                        "role": role,
+                        "format": "svg",
+                        "hasAlpha": True,
+                        "layerName": item_layer_name,
+                        "blendMode": blend_mode,
+                        "opacity": opacity,
+                        "postProcess": None,
+                        "width": int(width),
+                        "height": int(height),
+                        "index": index,
+                    }
+                )
+
+            return io.NodeOutput(
+                ui={
+                    "images": saved_ui_entries,
+                    "henjicc_outputs": structured_entries,
+                }
+            )
+
         is_mask_role = role in MASK_OUTPUT_ROLES
         blend_mode: str | None = None
         opacity: int | None = None
         post_process: str | None = None
+        layer_order = "bottom_to_top"
+        custom_layer_names: list[str] = []
 
         if is_mask_role:
             invert_mask = mode_cfg.get("invert_mask", False)
@@ -453,13 +676,18 @@ class HenjiccOutput(io.ComfyNode):
 
             validated_images = _validate_image_tensor(images, role)
             if role == "rgba_cutout":
-                frames = _prepare_rgba_cutout(validated_images, mask)
+                invert_mask = mode_cfg.get("invert_mask", False)
+                if type(invert_mask) is not bool:
+                    fail("invert_mask 必须是布尔值", "invert_mask must be a boolean")
+                frames = _prepare_rgba_cutout(validated_images, mask, invert_mask=invert_mask)
+            elif role == "layer_stack":
+                layer_order = mode_cfg.get("layer_order", "bottom_to_top")
+                if layer_order not in LAYER_ORDER_SET:
+                    fail(f"不支持的图层顺序：{layer_order}", f"Unsupported layer order: {layer_order}")
+                custom_layer_names = _parse_layer_names(mode_cfg.get("layer_names", ""))
+                frames = validated_images
             else:
                 frames = validated_images
-
-        folder_type = "output" if save_to_disk else "temp"
-        base_dir = folder_paths.get_output_directory() if save_to_disk else folder_paths.get_temp_directory()
-        os.makedirs(base_dir, exist_ok=True)
 
         first_height, first_width = int(frames.shape[1]), int(frames.shape[2])
         full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
@@ -471,11 +699,19 @@ class HenjiccOutput(io.ComfyNode):
         subfolder_norm = subfolder.replace("\\", "/")
         metadata = _create_png_metadata(cls)
 
-        saved_ui_entries: list[dict[str, str]] = []
-        structured_entries: list[dict[str, Any]] = []
+        batch_size = int(frames.shape[0])
+        ordered_items: list[tuple[torch.Tensor, str]] = []
+        for orig_index in range(batch_size):
+            explicit_name = custom_layer_names[orig_index] if orig_index < len(custom_layer_names) else ""
+            ordered_items.append((frames[orig_index], explicit_name))
+        if role == "layer_stack" and layer_order == "top_to_bottom":
+            ordered_items.reverse()
 
-        for index in range(int(frames.shape[0])):
-            pil_img = _tensor_frame_to_pil(frames[index], is_mask=is_mask_role)
+        saved_ui_entries = []
+        structured_entries = []
+
+        for index, (frame, explicit_name) in enumerate(ordered_items):
+            pil_img, has_alpha = _tensor_frame_to_pil(frame, is_mask=is_mask_role)
             saved_filename, counter = _save_png_unique(
                 pil_img,
                 full_output_folder,
@@ -483,6 +719,13 @@ class HenjiccOutput(io.ComfyNode):
                 counter,
                 metadata,
             )
+            if role == "layer_stack":
+                frame_layer_name = (
+                    explicit_name
+                    or (f"{clean_layer_name} {index + 1}" if clean_layer_name and batch_size > 1 else clean_layer_name)
+                )
+            else:
+                frame_layer_name = clean_layer_name
             saved_ui_entries.append(
                 {
                     "filename": saved_filename,
@@ -496,7 +739,9 @@ class HenjiccOutput(io.ComfyNode):
                     "subfolder": subfolder_norm,
                     "type": folder_type,
                     "role": role,
-                    "layerName": clean_layer_name,
+                    "format": "png",
+                    "hasAlpha": has_alpha,
+                    "layerName": frame_layer_name,
                     "blendMode": blend_mode,
                     "opacity": opacity,
                     "postProcess": post_process,

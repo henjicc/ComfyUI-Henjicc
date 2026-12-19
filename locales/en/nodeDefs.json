@@ -369,6 +369,12 @@
       "mask": {
         "name": "Mask"
       },
+      "svg": {
+        "name": "SVG vector"
+      },
+      "svg_text": {
+        "name": "SVG text"
+      },
       "layer_name": {
         "name": "Layer name"
       },
@@ -387,6 +393,12 @@
       "output_mode_invert_mask": {
         "name": "Invert mask"
       },
+      "output_mode_layer_order": {
+        "name": "Layer order"
+      },
+      "output_mode_layer_names": {
+        "name": "Layer names (comma-separated)"
+      },
       "output_mode_save_to_disk": {
         "name": "Save to disk"
       },
@@ -401,6 +413,12 @@
       },
       "invert_mask": {
         "name": "Invert mask"
+      },
+      "layer_order": {
+        "name": "Layer order"
+      },
+      "layer_names": {
+        "name": "Layer names (comma-separated)"
       },
       "save_to_disk": {
         "name": "Save to disk"

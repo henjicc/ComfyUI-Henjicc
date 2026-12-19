@@ -347,7 +347,7 @@ test("analyzes Qwen Edit contract workflow (HenjiccSuperLoader compact slots + H
         resolutionBoardNodeId: "2",
         widthTarget: { nodeId: "2", field: "width" },
         heightTarget: { nodeId: "2", field: "height" },
-        multipleOf: 16,
+        multipleOf: 32,
         megapixels: 4.2,
     });
     assert.deepEqual(pkg.binding.outputs, [
@@ -742,4 +742,71 @@ test("analyzes 2026 models (Ideogram 4.6, MiniMax H3 Image, MOSS Edit, Anima LLL
     const validated = validatePackagesWithPython([ideoPkg, dualPkg, mossPkg]);
     assert.equal(validated.length, 3);
     assert.equal(validated[1].pyHash, dualPkg.contentHash);
+});
+
+test("recognizes SaveSVGNode and HenjiccOutput(svg_vector / layer_stack) and disables default cropStitch", () => {
+    // 1. Vanilla SaveSVGNode text-to-vector workflow
+    const t2svgPrompt = {
+        "1": { class_type: "PrimitiveStringMultiline", inputs: { value: "minimalist fox logo" } },
+        "2": { class_type: "RecraftV4TextToVectorNode", inputs: { prompt: ["1", 0] } },
+        "3": { class_type: "SaveSVGNode", inputs: { svg: ["2", 0], filename_prefix: "svg/fox" } },
+    };
+    const compat = assessPsCompatibility(t2svgPrompt);
+    assert.equal(compat.compatible, true);
+    assert.equal(compat.imageOutputCount, 1);
+
+    const t2svgPkg = analyzeComfyPrompt(t2svgPrompt, { name: "Text to SVG" });
+    assert.equal(t2svgPkg.category, "generate");
+    assert.deepEqual(t2svgPkg.binding.outputs, [{ nodeId: "3", role: "svg_vector", postProcess: "pixel_exact" }]);
+    assert.equal(t2svgPkg.binding.cropStitch.enabled, false);
+
+    // 2. Image-to-SVG vectorization with HenjiccOutput(svg_vector)
+    const i2svgPrompt = {
+        "1": { class_type: "LoadImage", inputs: { image: "logo.png" } },
+        "2": { class_type: "RecraftVectorizeImageNode", inputs: { image: ["1", 0] } },
+        "3": {
+            class_type: "HenjiccOutput",
+            inputs: {
+                svg: ["2", 0],
+                layer_name: "Vectorized",
+                output_mode: "svg_vector",
+                "output_mode.blend_mode": "normal",
+                "output_mode.opacity": 100,
+                "output_mode.save_to_disk": false,
+            },
+        },
+    };
+    const i2svgPkg = analyzeComfyPrompt(i2svgPrompt, { name: "Image to SVG" });
+    assert.equal(i2svgPkg.category, "edit");
+    assert.equal(i2svgPkg.binding.outputs[0].role, "svg_vector");
+    assert.equal(i2svgPkg.binding.cropStitch.enabled, false);
+
+    // 3. Layer decomposition workflow with HenjiccOutput(layer_stack) disables default cropStitch
+    const layerSplitPrompt = {
+        "1": { class_type: "LoadImage", inputs: { image: "scene.png" } },
+        "2": { class_type: "QwenLayerSplit", inputs: { image: ["1", 0] } },
+        "3": {
+            class_type: "HenjiccOutput",
+            inputs: {
+                images: ["2", 0],
+                layer_name: "Split",
+                output_mode: "layer_stack",
+                "output_mode.layer_order": "bottom_to_top",
+                "output_mode.layer_names": "BG, FG",
+                "output_mode.blend_mode": "normal",
+                "output_mode.opacity": 100,
+                "output_mode.save_to_disk": false,
+            },
+        },
+    };
+    const splitPkg = analyzeComfyPrompt(layerSplitPrompt, { name: "Layer Split" });
+    assert.equal(splitPkg.binding.outputs[0].role, "layer_stack");
+    assert.equal(splitPkg.binding.cropStitch.enabled, false);
+
+    // 4. Cross-validate all SVG & layer_stack packages with Python protocol
+    const validated = validatePackagesWithPython([t2svgPkg, i2svgPkg, splitPkg]);
+    assert.equal(validated.length, 3);
+    assert.equal(validated[0].pyHash, t2svgPkg.contentHash);
+    assert.equal(validated[1].pyHash, i2svgPkg.contentHash);
+    assert.equal(validated[2].pyHash, splitPkg.contentHash);
 });

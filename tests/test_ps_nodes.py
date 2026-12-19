@@ -307,13 +307,41 @@ class OutputNodeTests(unittest.TestCase):
         option_keys = [opt["key"] for opt in mode_spec[1]["options"]]
         self.assertEqual(tuple(option_keys), protocol.OUTPUT_ROLES)
 
-        option_map = {opt["key"]: opt["inputs"]["required"] for opt in mode_spec[1]["options"]}
-        self.assertEqual(set(option_map["edit_result"].keys()), {"post_process", "blend_mode", "opacity", "save_to_disk"})
-        self.assertEqual(set(option_map["generated_layer"].keys()), {"blend_mode", "opacity", "save_to_disk"})
-        self.assertEqual(set(option_map["rgba_cutout"].keys()), {"blend_mode", "opacity", "save_to_disk"})
-        self.assertEqual(set(option_map["ps_mask"].keys()), {"invert_mask", "save_to_disk"})
-        self.assertEqual(set(option_map["ps_selection"].keys()), {"invert_mask", "save_to_disk"})
-        self.assertEqual(set(option_map["layer_stack"].keys()), {"blend_mode", "opacity", "save_to_disk"})
+        option_req = {opt["key"]: set(opt["inputs"].get("required", {}).keys()) for opt in mode_spec[1]["options"]}
+        option_opt = {opt["key"]: set(opt["inputs"].get("optional", {}).keys()) for opt in mode_spec[1]["options"]}
+        self.assertEqual(option_req["edit_result"], {"post_process", "blend_mode", "opacity", "save_to_disk"})
+        self.assertEqual(option_req["generated_layer"], {"blend_mode", "opacity", "save_to_disk"})
+        self.assertEqual(option_req["rgba_cutout"], {"blend_mode", "opacity", "save_to_disk"})
+        self.assertEqual(option_opt["rgba_cutout"], {"invert_mask"})
+        self.assertEqual(option_req["ps_mask"], {"invert_mask", "save_to_disk"})
+        self.assertEqual(option_req["ps_selection"], {"invert_mask", "save_to_disk"})
+        self.assertEqual(option_req["layer_stack"], {"blend_mode", "opacity", "save_to_disk"})
+        self.assertEqual(option_opt["layer_stack"], {"layer_order", "layer_names"})
+        self.assertEqual(option_req["svg_vector"], {"blend_mode", "opacity", "save_to_disk"})
+
+        # Legacy layer_stack workflow omitting optional layer_order / layer_names must still validate
+        legacy_stack_prompt = {
+            "in": {"class_type": "HenjiccLayerInput", "inputs": {"role_name": "bg", "image": "", "required": False}},
+            "out": {
+                "class_type": "HenjiccOutput",
+                "inputs": {
+                    "images": ["in", 0],
+                    "layer_name": "Layers",
+                    "output_mode": "layer_stack",
+                    "output_mode.blend_mode": "normal",
+                    "output_mode.opacity": 100,
+                    "output_mode.save_to_disk": False,
+                },
+            },
+        }
+        with patch.dict(
+            host_nodes.NODE_CLASS_MAPPINGS,
+            {"HenjiccLayerInput": ps_nodes.HenjiccLayerInput, "HenjiccOutput": ps_nodes.HenjiccOutput},
+        ):
+            legacy_valid, legacy_errors, _ = asyncio.run(
+                execution.validate_inputs("legacy-stack", legacy_stack_prompt, "out", {})
+            )
+            self.assertTrue(legacy_valid, f"Legacy layer_stack should remain valid: {legacy_errors}")
 
         # Verify ComfyUI host prompt validation + dynamic input reconstruction
         prompt = {
@@ -416,6 +444,8 @@ class OutputNodeTests(unittest.TestCase):
                     "subfolder": ui_img["subfolder"],
                     "type": "temp",
                     "role": "edit_result",
+                    "format": "png",
+                    "hasAlpha": False,
                     "layerName": "Retouch",
                     "blendMode": "overlay",
                     "opacity": 75,
@@ -476,10 +506,30 @@ class OutputNodeTests(unittest.TestCase):
                 output_mode={"output_mode": "rgba_cutout", "save_to_disk": False},
                 images=rgba,
             )
+            self.assertTrue(res4.ui["henjicc_outputs"][0]["hasAlpha"])
             saved4 = self.temp_dir / res4.ui["henjicc_outputs"][0]["filename"]
             with Image.open(saved4) as loaded4:
                 self.assertEqual(loaded4.mode, "RGBA")
                 self.assertIn(loaded4.getpixel((0, 0))[3], (63, 64))
+
+            # invert_mask flips mask polarity (white=transparent -> black=opaque)
+            res_inv = ps_nodes.HenjiccOutput.execute(
+                output_mode={"output_mode": "rgba_cutout", "invert_mask": True, "save_to_disk": False},
+                images=rgb,
+                mask=mask,
+            )
+            saved_inv = self.temp_dir / res_inv.ui["henjicc_outputs"][0]["filename"]
+            with Image.open(saved_inv) as loaded_inv:
+                self.assertLessEqual(loaded_inv.getpixel((2, 8))[3], 5)
+                self.assertGreaterEqual(loaded_inv.getpixel((22, 8))[3], 250)
+
+            # All-opaque 4-channel RGBA reports hasAlpha=False
+            opaque_rgba = torch.cat((rgb, torch.ones((1, 16, 24, 1), dtype=torch.float32)), dim=-1)
+            res_opaque = ps_nodes.HenjiccOutput.execute(
+                output_mode={"output_mode": "edit_result", "save_to_disk": False},
+                images=opaque_rgba,
+            )
+            self.assertFalse(res_opaque.ui["henjicc_outputs"][0]["hasAlpha"])
 
     def test_ps_mask_and_ps_selection_support_mask_invert_and_luminance_fallback(self):
         msk = torch.zeros((1, 12, 16), dtype=torch.float32)
@@ -548,10 +598,79 @@ class OutputNodeTests(unittest.TestCase):
             self.assertEqual(len(entries1), 3)
             self.assertEqual(len(res1.ui["images"]), 3)
             self.assertEqual([e["index"] for e in entries1], [0, 1, 2])
+            self.assertEqual([e["layerName"] for e in entries1], ["Stack 1", "Stack 2", "Stack 3"])
             all_files = {e["filename"] for e in entries1 + entries2}
             self.assertEqual(len(all_files), 6)
             for name in all_files:
                 self.assertTrue((self.temp_dir / name).is_file())
+
+            # top_to_bottom reverses stacking order and pairs custom names with original batch items
+            res_rev = ps_nodes.HenjiccOutput.execute(
+                output_mode={
+                    "output_mode": "layer_stack",
+                    "layer_order": "top_to_bottom",
+                    "layer_names": "Foreground, Subject, Background",
+                    "blend_mode": "normal",
+                    "opacity": 100,
+                    "save_to_disk": False,
+                },
+                images=batch,
+                layer_name="Fallback",
+            )
+            rev_entries = res_rev.ui["henjicc_outputs"]
+            self.assertEqual([e["layerName"] for e in rev_entries], ["Background", "Subject", "Foreground"])
+            # First emitted (bottom) layer should be original index 2 (intensity 0.9 -> ~230)
+            with Image.open(self.temp_dir / rev_entries[0]["filename"]) as bottom_img:
+                self.assertGreater(bottom_img.getpixel((0, 0))[0], 220)
+            with Image.open(self.temp_dir / rev_entries[2]["filename"]) as top_img:
+                self.assertLess(top_img.getpixel((0, 0))[0], 35)
+
+    def test_svg_vector_mode_supports_svg_socket_and_svg_text_with_sanitization(self):
+        from io import BytesIO
+
+        raw_svg = (
+            b'<svg viewBox="0 0 240 120"><script>alert(1)</script>'
+            b'<rect x="0" y="0" width="240" height="120" fill="#ff0000" onclick="evil()"/></svg>'
+        )
+        stream = BytesIO(raw_svg)
+        svg_obj = types.SimpleNamespace(data=[stream])
+
+        p1, p2 = self._patch_dirs()
+        with p1, p2:
+            res = ps_nodes.HenjiccOutput.execute(
+                output_mode={"output_mode": "svg_vector", "blend_mode": "normal", "opacity": 95, "save_to_disk": False},
+                svg=svg_obj,
+                layer_name="Logo",
+            )
+            # Stream cursor preserved so sibling consumers can still read svg.data
+            self.assertEqual(stream.tell(), 0)
+            entry = res.ui["henjicc_outputs"][0]
+            self.assertEqual(entry["role"], "svg_vector")
+            self.assertEqual(entry["format"], "svg")
+            self.assertTrue(entry["hasAlpha"])
+            self.assertEqual(entry["layerName"], "Logo")
+            self.assertEqual(entry["width"], 240)
+            self.assertEqual(entry["height"], 120)
+            self.assertTrue(entry["filename"].endswith(".svg"))
+            saved_svg = (self.temp_dir / entry["filename"]).read_text(encoding="utf-8")
+            self.assertIn('xmlns="http://www.w3.org/2000/svg"', saved_svg)
+            self.assertNotIn("<script", saved_svg)
+            self.assertNotIn("onclick", saved_svg)
+
+            # Markdown-fenced svg_text input works as fallback
+            fenced = '```svg\n<svg width="64" height="64"><circle cx="32" cy="32" r="20" fill="#00f"/></svg>\n```'
+            res_text = ps_nodes.HenjiccOutput.execute(
+                output_mode={"output_mode": "svg_vector", "save_to_disk": True},
+                svg_text=fenced,
+                layer_name="Icon",
+            )
+            e_text = res_text.ui["henjicc_outputs"][0]
+            self.assertEqual(e_text["type"], "output")
+            self.assertEqual((e_text["width"], e_text["height"]), (64, 64))
+            self.assertTrue((self.output_dir / e_text["filename"]).is_file())
+
+            with self.assertRaises(ValueError):
+                ps_nodes.HenjiccOutput.execute(output_mode={"output_mode": "svg_vector"})
 
     def test_output_validation_errors(self):
         img = torch.zeros((1, 8, 8, 3), dtype=torch.float32)

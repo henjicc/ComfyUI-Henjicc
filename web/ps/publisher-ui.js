@@ -85,6 +85,7 @@ const ENGLISH_MESSAGES = {
     "PS 遮罩": "PS Mask",
     "PS 选区": "PS Selection",
     "图层组": "Layer Stack",
+    "SVG 矢量": "SVG Vector",
 };
 
 const CATEGORY_LABELS = {
@@ -102,6 +103,7 @@ const OUTPUT_ROLE_LABELS = {
     ps_mask: "PS 遮罩",
     ps_selection: "PS 选区",
     layer_stack: "图层组",
+    svg_vector: "SVG 矢量",
 };
 
 const BRAND_LOGO_PATH =

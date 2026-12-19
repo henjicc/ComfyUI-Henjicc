@@ -29,6 +29,7 @@ blob_store_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.blob_store"
 workflow_store_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.workflow_store")
 preflight_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.preflight")
 routes_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.routes")
+svg_sanitize_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.svg_sanitize")
 
 
 def _sample_workflow(
@@ -672,6 +673,7 @@ class TestPsBridgeRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data["workflowSync"])
         self.assertTrue(data["preflight"])
         self.assertTrue(data["rawOutputTransfer"])
+        self.assertTrue(data["svgOutput"])
         self.assertTrue(data["jobsApi"])
         self.assertIsInstance(data["comfyuiVersion"], str)
         self.assertTrue(len(data["comfyuiVersion"]) > 0)
@@ -919,6 +921,58 @@ class TestPsBridgeRoutes(unittest.IsolatedAsyncioTestCase):
         r_404 = await self.client.get("/henjicc/ps/output", params={"filename": "missing.png"})
         self.assertEqual(r_404.status, 404)
 
+    async def test_output_route_svg_sanitization_and_format_guards(self):
+        dirty_svg = (
+            '<svg viewBox="0 0 320 180">'
+            "<script>alert(1)</script>"
+            '<foreignObject width="10" height="10"><div>x</div></foreignObject>'
+            '<defs><linearGradient id="g1"><stop offset="0%" stop-color="#f00"/></linearGradient></defs>'
+            '<style>@import url("https://evil.example/x.css");</style>'
+            '<rect width="320" height="180" fill="url(#g1)" onload="hack()"/>'
+            '<image href="https://evil.example/ssrf.png" width="10" height="10"/>'
+            '<image href="data:image/png;base64,iVBORw0KGgo=" width="10" height="10"/>'
+            '<a href="javascript:alert(1)"><circle cx="50" cy="50" r="20"/></a>'
+            "</svg>"
+        )
+        (self.output_dir / "vector.svg").write_text(dirty_svg, encoding="utf-8")
+        Image.new("RGB", (4, 4), (1, 2, 3)).save(self.output_dir / "raster.png", format="PNG")
+
+        r_svg = await self.client.get(
+            "/henjicc/ps/output",
+            params={"filename": "vector.svg", "type": "output", "format": "svg"},
+        )
+        self.assertEqual(r_svg.status, 200)
+        self.assertEqual(r_svg.content_type, "image/svg+xml")
+        self.assertEqual(r_svg.headers.get(protocol.HEADER_FORMAT), "svg")
+        self.assertEqual(r_svg.headers.get(protocol.HEADER_WIDTH), "320")
+        self.assertEqual(r_svg.headers.get(protocol.HEADER_HEIGHT), "180")
+        self.assertEqual(r_svg.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertIn("sandbox", r_svg.headers.get("Content-Security-Policy", ""))
+
+        body = (await r_svg.read()).decode("utf-8")
+        self.assertIn('xmlns="http://www.w3.org/2000/svg"', body)
+        self.assertIn("url(#g1)", body)
+        self.assertIn("data:image/png;base64,", body)
+        self.assertNotIn("<script", body)
+        self.assertNotIn("foreignObject", body)
+        self.assertNotIn("onload", body)
+        self.assertNotIn("javascript:", body)
+        self.assertNotIn("https://evil.example", body)
+        self.assertNotIn("@import", body)
+
+        # Cross-format mismatches rejected cleanly with 400
+        r_png_as_svg = await self.client.get(
+            "/henjicc/ps/output",
+            params={"filename": "raster.png", "type": "output", "format": "svg"},
+        )
+        self.assertEqual(r_png_as_svg.status, 400)
+
+        r_svg_as_raw = await self.client.get(
+            "/henjicc/ps/output",
+            params={"filename": "vector.svg", "type": "output", "format": "raw-rgba8"},
+        )
+        self.assertEqual(r_svg_as_raw.status, 400)
+
     async def test_route_security_enforcement_over_http(self):
         r_csrf = await self.client.get(
             "/henjicc/ps/capabilities",
@@ -968,6 +1022,43 @@ class TestPsBridgeRoutes(unittest.IsolatedAsyncioTestCase):
             headers={"Content-Type": "application/json"},
         )
         self.assertEqual(r_chunked_big.status, 413)
+
+
+class TestSvgSanitizerSecurity(unittest.TestCase):
+    def test_rejects_doctype_xxe_and_billion_laughs(self):
+        xxe = (
+            b'<?xml version="1.0"?>'
+            b'<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
+            b'<svg width="10" height="10"><text>&xxe;</text></svg>'
+        )
+        with self.assertRaises(ValueError):
+            svg_sanitize_mod.sanitize_svg_bytes(xxe)
+
+        laughs = (
+            b'<!DOCTYPE lolz [<!ENTITY a "1234567890"><!ENTITY b "&a;&a;&a;&a;">]>'
+            b'<svg width="10" height="10"><text>&b;</text></svg>'
+        )
+        with self.assertRaises(ValueError):
+            svg_sanitize_mod.sanitize_svg_bytes(laughs)
+
+    def test_strips_css_escapes_smil_and_metadata(self):
+        tricky = (
+            b'<svg width="100%" height="100%" viewBox="0 0 128 64">'
+            b"<metadata><![CDATA[{\"local_path\":\"C:/secret\"}]]></metadata>"
+            b'<set attributeName="href" to="javascript:alert(1)"/>'
+            b'<path d="M0 0 L10 10" style="fill: red; background: \\75 rl(https://evil.example/a.png)"/>'
+            b'<rect width="10" height="10" fill="url(https://evil.example/f#x)"/>'
+            b"</svg>"
+        )
+        clean_bytes, w, h = svg_sanitize_mod.sanitize_svg_bytes(tricky)
+        text = clean_bytes.decode("utf-8")
+        self.assertEqual((w, h), (128, 64))
+        self.assertNotIn("metadata", text)
+        self.assertNotIn("C:/secret", text)
+        self.assertNotIn("<set", text)
+        self.assertNotIn("evil.example", text)
+        self.assertIn('width="128"', text)
+        self.assertIn('height="64"', text)
 
 
 if __name__ == "__main__":

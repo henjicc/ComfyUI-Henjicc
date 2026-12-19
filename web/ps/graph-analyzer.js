@@ -21,6 +21,7 @@ export const OUTPUT_ROLES = Object.freeze([
     "ps_mask",
     "ps_selection",
     "layer_stack",
+    "svg_vector",
 ]);
 
 export const BLEND_MODES = Object.freeze([
@@ -111,6 +112,9 @@ const INTERNAL_SKIP_PARAM_FIELDS = new Set([
     "control_after_generate",
     "output_mode",
     "layer_name",
+    "layer_names",
+    "layer_order",
+    "svg_text",
     "role_name",
     "save_to_disk",
 ]);
@@ -185,16 +189,32 @@ const LORA_NODE_CLASSES = new Set([
     "LoraLoaderModelOnly",
 ]);
 
+const SVG_SAVE_OUTPUT_CLASSES = new Set([
+    "SaveSVGNode",
+    "SaveSVG",
+]);
+
+const SVG_PREVIEW_OUTPUT_CLASSES = new Set([
+    "PreviewSVG",
+]);
+
+const SVG_OUTPUT_CLASSES = new Set([
+    ...SVG_SAVE_OUTPUT_CLASSES,
+    ...SVG_PREVIEW_OUTPUT_CLASSES,
+]);
+
 const SAVE_OUTPUT_CLASSES = new Set([
     "SaveImage",
     "SaveImageAdvanced",
     "SaveImageWebsocket",
     "ImageSave",
+    ...SVG_SAVE_OUTPUT_CLASSES,
 ]);
 
 const PREVIEW_OUTPUT_CLASSES = new Set([
     "PreviewImage",
     "MaskPreview",
+    ...SVG_PREVIEW_OUTPUT_CLASSES,
 ]);
 
 const VIDEO_OUTPUT_CLASSES = new Set([
@@ -1800,6 +1820,9 @@ function inferVanillaOutputs(graph, category, outputRoles) {
             };
         }
 
+        if (SVG_OUTPUT_CLASSES.has(node.class_type)) {
+            return { nodeId, role: "svg_vector", postProcess: "pixel_exact" };
+        }
         if (node.class_type === "MaskPreview") {
             return { nodeId, role: "ps_mask", postProcess: "pixel_exact" };
         }
@@ -2342,14 +2365,18 @@ export function analyzeComfyPrompt(prompt, options = {}) {
         const parsedAlignment = typeof boardNode.inputs.alignment === "string" && /^\d+$/.test(boardNode.inputs.alignment)
             ? Number(boardNode.inputs.alignment)
             : undefined;
+        const profileGrid =
+            boardNode.inputs.profile === "qwen21"
+                ? 32
+                : boardNode.inputs.profile === "general"
+                    ? 8
+                    : undefined;
         const boardMultiple =
             typeof boardNode.inputs.multiple_of === "number" && boardNode.inputs.multiple_of > 0
                 ? Math.round(boardNode.inputs.multiple_of)
                 : parsedAlignment && parsedAlignment > 0
-                    ? parsedAlignment
-                    : boardNode.inputs.profile === "qwen21"
-                        ? 16
-                        : inputs.size?.multipleOf ?? inferMultipleOf(graph, requirements);
+                    ? Math.max(parsedAlignment, profileGrid === 32 ? 32 : parsedAlignment)
+                    : profileGrid ?? inputs.size?.multipleOf ?? inferMultipleOf(graph, requirements);
 
         const widthField = "target_width" in boardNode.inputs
             ? "target_width"
@@ -2451,8 +2478,21 @@ export function analyzeComfyPrompt(prompt, options = {}) {
 
     const params = inferCuratedParams(graph, category, boundSpecialFields, overrides, options.objectInfo);
 
+    const disableDefaultCropStitch =
+        outputs.length > 0 && outputs.every(o => o.role === "svg_vector" || o.role === "layer_stack");
+    if (inputs.prompt) {
+        const promptNode = graph.prompt[inputs.prompt.nodeId];
+        const rawText = promptNode?.inputs?.[inputs.prompt.field];
+        const isEmptyDefault = typeof rawText === "string" && rawText.trim().length === 0;
+        const title = String(promptNode?._meta?.title ?? "");
+        const titleOptional = /\boptional\b|可选/i.test(title);
+        const allLayerStack = outputs.length > 0 && outputs.every(o => o.role === "layer_stack");
+        if (isEmptyDefault && (titleOptional || allLayerStack)) {
+            inputs.prompt = { ...inputs.prompt, optional: true };
+        }
+    }
     const cropStitch = overrides.cropStitch ?? {
-        enabled: category === "erase" || (category === "edit" && Boolean(inputs.mask || inputs.sourceImage)),
+        enabled: !disableDefaultCropStitch && (category === "erase" || (category === "edit" && Boolean(inputs.mask || inputs.sourceImage))),
         contextPaddingRatio: 0.35,
         minPaddingPx: 64,
     };

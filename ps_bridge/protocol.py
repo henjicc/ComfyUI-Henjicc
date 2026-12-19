@@ -18,6 +18,7 @@ HEADER_SHA256 = "X-Henjicc-Sha256"
 HEADER_INPUT_PATH = "X-Henjicc-Input-Path"
 
 MAX_BLOB_BYTES = 64 * 1024 * 1024
+MAX_SVG_BYTES = 16 * 1024 * 1024
 MAX_WORKFLOW_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_EDGE = 16384
 MAX_IMAGE_PIXELS = 32 * 1024 * 1024
@@ -40,8 +41,15 @@ OUTPUT_ROLES = (
     "ps_mask",
     "ps_selection",
     "layer_stack",
+    "svg_vector",
 )
 OUTPUT_ROLE_SET = frozenset(OUTPUT_ROLES)
+
+LAYER_ORDER_MODES = (
+    "bottom_to_top",
+    "top_to_bottom",
+)
+LAYER_ORDER_SET = frozenset(LAYER_ORDER_MODES)
 
 BLEND_MODES = (
     "normal",
