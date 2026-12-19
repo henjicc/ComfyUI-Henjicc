@@ -717,6 +717,9 @@ export function readGraphOverrides(uiWorkflow) {
     if (isPlainObject(raw.size)) {
         base.size = { ...raw.size };
     }
+    if (typeof raw.templateVersion === "number" && Number.isInteger(raw.templateVersion) && raw.templateVersion > 0) {
+        base.templateVersion = raw.templateVersion;
+    }
 
     return base;
 }
@@ -1186,7 +1189,10 @@ function traceUpstreamNumericLiteral(graph, nodeId, field, visited = new Set()) 
     const upstream = graph.prompt[link.sourceNodeId];
     if (!upstream) return null;
 
-    for (const candidate of ["value", "seed", "noise_seed", "int", "number", "width", "height"]) {
+    const candidates = isSwitchClass(upstream.class_type)
+        ? ["on_false", "on_true"]
+        : ["value", "seed", "noise_seed", "int", "number", "width", "height"];
+    for (const candidate of candidates) {
         if (!(candidate in upstream.inputs)) continue;
         const found = traceUpstreamNumericLiteral(graph, link.sourceNodeId, candidate, visited);
         if (found) return found;
@@ -1996,7 +2002,9 @@ function inferCuratedParams(graph, category, boundSpecialFields, overrides, obje
     }
 
     // 3. Primitive* nodes connected to non-prompt / non-size / non-seed slots
+    // Skip internal Primitive constants nested inside Subgraphs unless explicitly shown via overrides.
     for (const nodeId of graph.sortedNodeIds) {
+        if (nodeId.includes(":")) continue;
         const node = graph.prompt[nodeId];
         if (!PRIMITIVE_CLASSES.has(node.class_type)) continue;
         const outEdges = graph.outgoing.get(nodeId) ?? [];

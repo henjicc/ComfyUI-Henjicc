@@ -56,6 +56,8 @@ const ENGLISH_MESSAGES = {
     "当前工作流输出为 3D 模型，不支持同步到 Photoshop": "Current workflow outputs 3D assets and cannot be synced to Photoshop",
     "当前工作流未包含图片或遮罩输出，不支持同步到 Photoshop": "Current workflow has no image or mask output for Photoshop",
     "已同步到 PS：{name} (v{revision})": "Synced to PS: {name} (v{revision})",
+    "已保存并自动同步到 PS：{name} (v{revision})": "Saved and auto-synced to PS: {name} (v{revision})",
+    "已保存工作流，但未同步到 PS：{reason}": "Workflow saved, not synced to PS: {reason}",
     "同步失败：{error}": "Sync failed: {error}",
     "加载工作流列表失败": "Failed to load synced workflows",
     "已在 ComfyUI 中打开：{name}": "Opened in ComfyUI: {name}",

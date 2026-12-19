@@ -62,6 +62,8 @@ let activePanel = null;
 let lastToolboxNode = null;
 let isSyncing = false;
 let draftRefreshTimer = null;
+let autoSyncSaveTimer = null;
+let saveHookInstalled = false;
 let deepLinkHandled = false;
 const objectInfoCache = new Map();
 
@@ -76,10 +78,25 @@ function extractDeepLinkWorkflowId(search) {
     }
 }
 
-// Capture the deep-link query param immediately at module load time so a router
-// rewrite during ComfyUI bootstrap cannot drop `?henjicc_open=...`.
+function extractDeepLinkWorkflowPath(search) {
+    if (typeof search !== "string" || !search) return "";
+    try {
+        const params = new URLSearchParams(search);
+        const raw = (params.get("henjicc_open_path") || "").trim().replace(/\\/g, "/");
+        if (!raw || raw.includes("..") || raw.startsWith("/")) return "";
+        if (!/^workflows\/痕迹AI\/[^/\\]+\.json$/i.test(raw)) return "";
+        return raw;
+    } catch {
+        return "";
+    }
+}
+
+// Capture deep-link query params immediately at module load time so a router
+// rewrite during ComfyUI bootstrap cannot drop them.
 const INITIAL_DEEP_LINK_WORKFLOW_ID =
     typeof window !== "undefined" ? extractDeepLinkWorkflowId(window.location?.search ?? "") : "";
+const INITIAL_DEEP_LINK_WORKFLOW_PATH =
+    typeof window !== "undefined" ? extractDeepLinkWorkflowPath(window.location?.search ?? "") : "";
 
 function sanitizeWorkflowFilename(name) {
     const trimmed = typeof name === "string" ? name.trim() : "";
@@ -89,7 +106,8 @@ function sanitizeWorkflowFilename(name) {
 }
 
 async function waitForComfyStartupRestore(timeoutMs = 15000) {
-    const deadline = Date.now() + timeoutMs;
+    const start = Date.now();
+    const deadline = start + timeoutMs;
     const isStartupSettled = () => {
         const wfStore = app?.extensionManager?.workflow;
         const hasTabsRestored = typeof wfStore?.tabsRestored === "boolean";
@@ -97,6 +115,9 @@ async function waitForComfyStartupRestore(timeoutMs = 15000) {
         if (hasTabsRestored && wfStore.tabsRestored !== true) return false;
         if (hasSpinner && app.extensionManager.spinner !== false) return false;
         if (wfStore?.isBusy === true) return false;
+        // When many saved tabs are restoring on startup, wait briefly until ComfyUI
+        // finishes activating its restored tab before taking focus.
+        if (!wfStore?.activeWorkflow && Date.now() - start < 2200) return false;
         return true;
     };
 
@@ -104,7 +125,7 @@ async function waitForComfyStartupRestore(timeoutMs = 15000) {
         if (isStartupSettled()) {
             // Yield briefly so trailing startup-restore microtasks finish before
             // we activate our target workflow tab.
-            await new Promise(resolve => setTimeout(resolve, 120));
+            await new Promise(resolve => setTimeout(resolve, 180));
             if (isStartupSettled()) return;
         }
         await new Promise(resolve => setTimeout(resolve, 100));
@@ -140,11 +161,61 @@ async function resolvePersistedHenjiWorkflow(nameOrId) {
     return null;
 }
 
+async function openPersistedWorkflowObject(workflowObj, fallbackGraphData, fallbackName) {
+    const expectedPath = typeof workflowObj?.path === "string" ? workflowObj.path : "";
+    const loadOnce = async () => {
+        if (workflowObj && typeof workflowObj.load === "function") {
+            try {
+                await workflowObj.load({ force: true });
+                const raw = workflowObj.content ?? workflowObj.originalContent;
+                const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+                if (parsed && typeof parsed === "object" && typeof app?.loadGraphData === "function") {
+                    await app.loadGraphData(parsed, true, true, workflowObj);
+                    return true;
+                }
+            } catch {
+                // Fall back to supplied graph data below.
+            }
+        }
+        if (fallbackGraphData && typeof app?.loadGraphData === "function") {
+            await app.loadGraphData(fallbackGraphData, true, true, workflowObj ?? fallbackName);
+            return true;
+        }
+        return false;
+    };
+
+    const ok = await loadOnce();
+    // Guard against late startup multi-tab restoration stealing focus right after open.
+    if (ok && expectedPath) {
+        setTimeout(() => {
+            const curPath = app?.extensionManager?.workflow?.activeWorkflow?.path ?? "";
+            if (curPath && curPath !== expectedPath) {
+                void loadOnce();
+            }
+        }, 450);
+    }
+    return ok;
+}
+
 async function openDeepLinkWorkflowIfPresent() {
     if (deepLinkHandled || typeof window === "undefined") return;
-    const workflowId = INITIAL_DEEP_LINK_WORKFLOW_ID || extractDeepLinkWorkflowId(window.location?.search ?? "");
-    if (!workflowId) return;
+    const workflowPath =
+        INITIAL_DEEP_LINK_WORKFLOW_PATH || extractDeepLinkWorkflowPath(window.location?.search ?? "");
+    const workflowId =
+        INITIAL_DEEP_LINK_WORKFLOW_ID || extractDeepLinkWorkflowId(window.location?.search ?? "");
+    if (!workflowPath && !workflowId) return;
     deepLinkHandled = true;
+
+    const cleanupUrlParams = () => {
+        try {
+            const nextUrl = new URL(window.location.href);
+            nextUrl.searchParams.delete("henjicc_open");
+            nextUrl.searchParams.delete("henjicc_open_path");
+            window.history?.replaceState?.(null, "", nextUrl.toString());
+        } catch {
+            // Ignore restricted history state updates.
+        }
+    };
 
     try {
         // Wait for ComfyUI's own `bootstrap/workflow-restore` (which restores the
@@ -152,6 +223,32 @@ async function openDeepLinkWorkflowIfPresent() {
         // overwritten by the previously active workflow.
         await waitForComfyStartupRestore();
 
+        // Mode 1: Standalone preview file (`?henjicc_open_path=workflows/痕迹AI/<Name> (官方新版).json`),
+        // used when previewing an updated official template without touching the user's PS workflow.
+        if (workflowPath) {
+            const wfStore = app?.extensionManager?.workflow;
+            try {
+                await wfStore?.syncWorkflows?.();
+            } catch {
+                // Non-fatal.
+            }
+            let targetObj = wfStore?.getWorkflowByPath?.(workflowPath) ?? null;
+            if (!targetObj && Array.isArray(wfStore?.workflows)) {
+                targetObj = wfStore.workflows.find(item => item?.path === workflowPath) ?? null;
+            }
+            const displayName = workflowPath.split("/").pop()?.replace(/\.json$/i, "") || workflowPath;
+            const opened = await openPersistedWorkflowObject(targetObj, null, displayName);
+            cleanupUrlParams();
+            if (opened) {
+                showToast("success", t("已在 ComfyUI 中打开：{name}", { name: displayName }));
+            } else {
+                showToast("warn", t("打开工作流失败"));
+            }
+            return;
+        }
+
+        // Mode 2: PS-bound workflow (`?henjicc_open=<workflow_id>`). Prefer the local
+        // persisted file under `workflows/痕迹AI/` so user edits in ComfyUI are preserved.
         const response = await api.fetchApi(`/henjicc/ps/workflows/${encodeURIComponent(workflowId)}`, {
             method: "GET",
         });
@@ -160,22 +257,14 @@ async function openDeepLinkWorkflowIfPresent() {
         }
         const pkg = await response.json();
         const uiWorkflow = pkg?.uiWorkflow;
-        if (!uiWorkflow || typeof uiWorkflow !== "object") {
+        const displayName = pkg?.name || workflowId;
+        const persistedWorkflow = await resolvePersistedHenjiWorkflow(displayName);
+        const opened = await openPersistedWorkflowObject(persistedWorkflow, uiWorkflow, displayName);
+        if (!opened) {
             showToast("warn", t("该工作流不含画布数据，无法在 ComfyUI 中打开"));
             return;
         }
-        const displayName = pkg.name || workflowId;
-        const persistedWorkflow = await resolvePersistedHenjiWorkflow(displayName);
-        if (typeof app?.loadGraphData === "function") {
-            await app.loadGraphData(uiWorkflow, true, true, persistedWorkflow ?? displayName);
-        }
-        try {
-            const nextUrl = new URL(window.location.href);
-            nextUrl.searchParams.delete("henjicc_open");
-            window.history?.replaceState?.(null, "", nextUrl.toString());
-        } catch {
-            // Ignore restricted history state updates.
-        }
+        cleanupUrlParams();
         showToast("success", t("已在 ComfyUI 中打开：{name}", { name: displayName }));
     } catch (error) {
         showToast(
@@ -183,6 +272,47 @@ async function openDeepLinkWorkflowIfPresent() {
             `${t("打开工作流失败")}: ${error instanceof Error ? error.message : String(error)}`,
         );
     }
+}
+
+function readSavedWorkflowIdFromPayload(data) {
+    try {
+        const obj = typeof data === "string" ? JSON.parse(data) : data;
+        const wid = obj?.extra?.henjicc_ps?.workflowId;
+        return typeof wid === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(wid.trim())
+            ? wid.trim()
+            : "";
+    } catch {
+        return "";
+    }
+}
+
+function installSaveAutoSyncHook() {
+    if (saveHookInstalled || typeof api?.storeUserData !== "function") return;
+    saveHookInstalled = true;
+    const originalStoreUserData = api.storeUserData.bind(api);
+    api.storeUserData = async function wrappedHenjiStoreUserData(file, data, options) {
+        const response = await originalStoreUserData(file, data, options);
+        try {
+            if (response?.ok && typeof file === "string" && /^workflows\/.+\.json$/i.test(file)) {
+                const savedWid = readSavedWorkflowIdFromPayload(data);
+                const activePath = app?.extensionManager?.workflow?.activeWorkflow?.path ?? "";
+                const graphWid = readGraphOverrides(app?.graph)?.workflowId ?? "";
+                const targetWid = savedWid || (activePath === file ? graphWid : "");
+                if (targetWid && (!activePath || activePath === file)) {
+                    if (autoSyncSaveTimer !== null) {
+                        clearTimeout(autoSyncSaveTimer);
+                    }
+                    autoSyncSaveTimer = setTimeout(() => {
+                        autoSyncSaveTimer = null;
+                        void syncCurrentWorkflow({ autoOnSave: true });
+                    }, 180);
+                }
+            }
+        } catch {
+            // Never disrupt ComfyUI's own save pipeline.
+        }
+        return response;
+    };
 }
 
 function scheduleDraftRefresh(delayMs = 250) {
@@ -373,13 +503,16 @@ async function fetchRelevantObjectInfo(prompt, overrides) {
     return result;
 }
 
-async function syncCurrentWorkflow() {
+async function syncCurrentWorkflow(options = {}) {
+    const autoOnSave = Boolean(options?.autoOnSave);
     if (isSyncing) return null;
     const graph = app?.graph;
     if (!graph) {
-        const msg = t("当前画布为空，无法同步");
-        showToast("warn", msg);
-        activePanel?.setStatus(msg, true);
+        if (!autoOnSave) {
+            const msg = t("当前画布为空，无法同步");
+            showToast("warn", msg);
+            activePanel?.setStatus(msg, true);
+        }
         return null;
     }
 
@@ -390,9 +523,11 @@ async function syncCurrentWorkflow() {
     try {
         const { output } = await app.graphToPrompt(graph);
         if (!output || typeof output !== "object" || Object.keys(output).length === 0) {
-            const msg = t("当前画布为空，无法同步");
-            showToast("warn", msg);
-            activePanel?.setStatus(msg, true);
+            if (!autoOnSave) {
+                const msg = t("当前画布为空，无法同步");
+                showToast("warn", msg);
+                activePanel?.setStatus(msg, true);
+            }
             return null;
         }
 
@@ -406,7 +541,8 @@ async function syncCurrentWorkflow() {
             objectInfo,
         });
         if (!compatibility.compatible) {
-            const msg = t(getCompatibilityMessageKey(compatibility));
+            const reason = t(getCompatibilityMessageKey(compatibility));
+            const msg = autoOnSave ? t("已保存工作流，但未同步到 PS：{reason}", { reason }) : reason;
             showToast("warn", msg);
             activePanel?.setStatus(msg, true);
             await activePanel?.refreshDraft?.();
@@ -442,14 +578,19 @@ async function syncCurrentWorkflow() {
         }
 
         const saved = responseBody ?? pkg;
-        if (saved?.id) {
+        // Avoid mutating graph overrides when the bound workflowId is unchanged,
+        // otherwise auto-syncing right after Ctrl+S would mark the saved tab dirty again.
+        if (saved?.id && overrides?.workflowId !== saved.id) {
             writeNodeOverride(graph, null, { workflowId: saved.id });
         }
 
-        const okMsg = t("已同步到 PS：{name} (v{revision})", {
-            name: saved.name ?? pkg.name,
-            revision: saved.revision ?? 1,
-        });
+        const okMsg = t(
+            autoOnSave ? "已保存并自动同步到 PS：{name} (v{revision})" : "已同步到 PS：{name} (v{revision})",
+            {
+                name: saved.name ?? pkg.name,
+                revision: saved.revision ?? 1,
+            },
+        );
         showToast("success", okMsg);
         activePanel?.setStatus(okMsg, false);
         await activePanel?.refreshWorkflows();
@@ -657,8 +798,11 @@ app.registerExtension({
             },
         });
 
-        // Support deep-link `?henjicc_open=<workflow_id>` from the desktop installer
-        // after ComfyUI completes its startup tab restoration.
+        // Auto-sync PS-bound workflows back to Photoshop whenever the user saves in ComfyUI (Ctrl+S).
+        installSaveAutoSyncHook();
+
+        // Support deep-link `?henjicc_open=<workflow_id>` / `?henjicc_open_path=...`
+        // from the desktop installer after ComfyUI completes its startup tab restoration.
         void openDeepLinkWorkflowIfPresent();
     },
 
