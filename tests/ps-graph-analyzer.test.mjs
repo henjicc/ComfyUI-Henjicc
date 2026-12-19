@@ -815,6 +815,8 @@ test("ps-bridge registers afterLoadGraph and panel updates immediately across co
     const entrySource = await readFile(path.join(REPO_ROOT, "web", "ps-bridge.js"), "utf8");
     assert.match(entrySource, /\bafterLoadGraph\s*\(\s*\)/, "must hook afterLoadGraph for retained tab switches");
     assert.match(entrySource, /\bafterConfigureGraph\s*\(\s*\)/, "must keep afterConfigureGraph for fresh loads");
+    assert.ok(entrySource.includes("henjicc_open"), "must support ?henjicc_open=<id> deep-link loading");
+    assert.ok(entrySource.includes("app.loadGraphData"), "must load uiWorkflow via app.loadGraphData");
 
     // Minimal DOM shim sufficient for createPsBridgePanel render assertions
     class FakeEl {

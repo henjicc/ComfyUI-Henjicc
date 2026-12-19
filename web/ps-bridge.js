@@ -62,7 +62,57 @@ let activePanel = null;
 let lastToolboxNode = null;
 let isSyncing = false;
 let draftRefreshTimer = null;
+let deepLinkHandled = false;
 const objectInfoCache = new Map();
+
+function extractDeepLinkWorkflowId(search) {
+    if (typeof search !== "string" || !search) return "";
+    try {
+        const params = new URLSearchParams(search);
+        const raw = (params.get("henjicc_open") || "").trim();
+        return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(raw) ? raw : "";
+    } catch {
+        return "";
+    }
+}
+
+async function openDeepLinkWorkflowIfPresent() {
+    if (deepLinkHandled || typeof window === "undefined") return;
+    const workflowId = extractDeepLinkWorkflowId(window.location?.search ?? "");
+    if (!workflowId) return;
+    deepLinkHandled = true;
+
+    try {
+        const response = await api.fetchApi(`/henjicc/ps/workflows/${encodeURIComponent(workflowId)}`, {
+            method: "GET",
+        });
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+        const pkg = await response.json();
+        const uiWorkflow = pkg?.uiWorkflow;
+        if (!uiWorkflow || typeof uiWorkflow !== "object") {
+            showToast("warn", t("该工作流不含画布数据，无法在 ComfyUI 中打开"));
+            return;
+        }
+        if (typeof app?.loadGraphData === "function") {
+            await app.loadGraphData(uiWorkflow, true, true, pkg.name || workflowId);
+        }
+        try {
+            const nextUrl = new URL(window.location.href);
+            nextUrl.searchParams.delete("henjicc_open");
+            window.history?.replaceState?.(null, "", nextUrl.toString());
+        } catch {
+            // Ignore restricted history state updates.
+        }
+        showToast("success", t("已在 ComfyUI 中打开：{name}", { name: pkg.name || workflowId }));
+    } catch (error) {
+        showToast(
+            "error",
+            `${t("打开工作流失败")}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+    }
+}
 
 function scheduleDraftRefresh(delayMs = 250) {
     if (!activePanel || !activePanel.isMounted?.()) return;
@@ -535,6 +585,11 @@ app.registerExtension({
                 activePanel = null;
             },
         });
+
+        // Support deep-link `?henjicc_open=<workflow_id>` from the desktop installer.
+        setTimeout(() => {
+            void openDeepLinkWorkflowIfPresent();
+        }, 450);
     },
 
     afterConfigureGraph() {
