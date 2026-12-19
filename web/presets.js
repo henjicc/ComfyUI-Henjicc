@@ -206,19 +206,20 @@ class ResolutionPanel extends Panel {
                 })?.[1];
                 if (vramAuto && output) {
                     const modelRefs = [];
-                    let usesCfg = false, isLayered = false, hasMultiRef = false;
+                    let usesCfg = false, isLayered = false, hasMultiRef = false, usesTiledVae = false;
                     for (const n of Object.values(output)) {
                         const ct = n?.class_type, inp = n?.inputs;
                         if (!ct || !inp) continue;
                         if (["KSampler", "KSamplerAdvanced", "CFGGuider", "DualCFGGuider"].includes(ct) && typeof inp.cfg === "number" && inp.cfg > 1.05) usesCfg = true;
                         if (ct === "EmptyQwenImageLayeredLatentImage") isLayered = true;
+                        if (ct === "VAEDecodeTiled" || ct === "VAEEncodeTiled") usesTiledVae = true;
                         if (["ReferenceMultiLatent", "ReferenceLatent", "TextEncodeQwenImage21", "TextEncodeMOSSImageEdit", "TextEncodeMingImageEdit", "MiniMaxH3ImageConditioning"].includes(ct)) hasMultiRef = true;
                         for (const field of ["unet_name", "ckpt_name", "clip_name", "clip_name1", "clip_name2", "vae_name"]) {
                             if (typeof inp[field] === "string" && inp[field]) modelRefs.push({ classType: ct, field, value: inp[field] });
                         }
                     }
                     payload.model_refs = modelRefs;
-                    payload.vram_hints = { usesCfg, isMultiRef: hasMultiRef && payload.mode === "reference", isLayered };
+                    payload.vram_hints = { usesCfg, isMultiRef: hasMultiRef && payload.mode === "reference", isLayered, usesTiledVae };
                 }
             }
             if (hasPreset) {

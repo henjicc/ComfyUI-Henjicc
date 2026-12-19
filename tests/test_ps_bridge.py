@@ -1036,43 +1036,59 @@ class TestPsBridgeRoutes(unittest.IsolatedAsyncioTestCase):
 
         vram_mod = importlib.import_module(_PACKAGE_NAME + ".image.vram_budget")
         gib = 1024 ** 3
-        light_24g = vram_mod.compute_vram_resolution_budget(
+        # 24 GB VRAM + 64 GB RAM + Tiled VAE + 38 GB offloaded weights unlocks full 4K (16+ MP)
+        tiled_4k_24g = vram_mod.compute_vram_resolution_budget(
             vram_total_bytes=24 * gib,
-            vram_reserved_bytes=4 * gib,
-            unet_bytes=int(6.1 * gib),
+            ram_total_bytes=64 * gib,
+            unet_bytes=int(12.2 * gib),
+            clip_bytes=int(25.8 * gib),
             uses_cfg=False,
+            is_multi_ref=True,
+            uses_tiled_vae=True,
         )
-        heavy_24g = vram_mod.compute_vram_resolution_budget(
+        # 24 GB VRAM + 64 GB RAM with standard VAEDecode stays loose (~8 MP) yet blocks 16.8 MP freeze
+        standard_24g = vram_mod.compute_vram_resolution_budget(
             vram_total_bytes=24 * gib,
-            vram_reserved_bytes=4 * gib,
-            unet_bytes=int(13.5 * gib),
+            ram_total_bytes=64 * gib,
+            unet_bytes=int(11.5 * gib),
             uses_cfg=False,
+            uses_tiled_vae=False,
         )
-        small_8g = vram_mod.compute_vram_resolution_budget(
+        # Low-RAM 8 GB VRAM + 16 GB RAM with 38 GB weights dampens safely to avoid pagefile thrash
+        low_pool_8g = vram_mod.compute_vram_resolution_budget(
             vram_total_bytes=8 * gib,
-            unet_bytes=int(6.1 * gib),
-            uses_cfg=False,
+            ram_total_bytes=16 * gib,
+            unet_bytes=int(12.2 * gib),
+            clip_bytes=int(25.8 * gib),
+            uses_tiled_vae=True,
         )
-        self.assertGreaterEqual(light_24g["safeMegapixels"], 4.0)
-        self.assertLess(heavy_24g["safeMegapixels"], light_24g["safeMegapixels"])
-        self.assertLessEqual(small_8g["safeMegapixels"], 1.2)
+        self.assertGreaterEqual(tiled_4k_24g["safeMegapixels"], 16.0)
+        self.assertGreaterEqual(standard_24g["safeMegapixels"], 7.0)
+        self.assertLess(standard_24g["safeMegapixels"], 12.0)
+        self.assertLessEqual(low_pool_8g["safeMegapixels"], 2.0)
 
         preflight_res = preflight_mod.run_preflight(
             {
-                "nodeClasses": ["UNETLoader", "KSampler"],
+                "nodeClasses": ["UNETLoader", "KSampler", "VAEDecodeTiled"],
                 "modelRefs": [{"classType": "UNETLoader", "field": "unet_name", "value": "demo_int8.safetensors"}],
             },
             prompt={
                 "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "demo_int8.safetensors"}},
                 "2": {"class_type": "KSampler", "inputs": {"cfg": 1.0}},
+                "3": {"class_type": "VAEDecodeTiled", "inputs": {}},
             },
-            object_info_provider={"UNETLoader": {"input": {"required": {"unet_name": [["demo_int8.safetensors"]]}}}, "KSampler": {"input": {}}},
+            object_info_provider={
+                "UNETLoader": {"input": {"required": {"unet_name": [["demo_int8.safetensors"]]}}},
+                "KSampler": {"input": {}},
+                "VAEDecodeTiled": {"input": {}},
+            },
             vram_info={"vramTotalBytes": 24 * gib, "vramReservedBytes": 4 * gib, "ramTotalBytes": 64 * gib},
-            file_size_resolver=lambda _c, _f, _v: int(6.1 * gib),
+            file_size_resolver=lambda _c, _f, _v: int(12.2 * gib),
         )
         self.assertTrue(preflight_res["ok"])
-        self.assertEqual(preflight_res["vramBudget"]["unetBytes"], int(6.1 * gib))
-        self.assertGreaterEqual(preflight_res["vramBudget"]["safeMegapixels"], 4.0)
+        self.assertTrue(preflight_res["vramBudget"]["usesTiledVae"])
+        self.assertEqual(preflight_res["vramBudget"]["ramTotalBytes"], 64 * gib)
+        self.assertGreaterEqual(preflight_res["vramBudget"]["safeMegapixels"], 16.0)
 
 
 class TestSvgSanitizerSecurity(unittest.TestCase):

@@ -1,4 +1,4 @@
-"""Hardware- and model-footprint-aware safe resolution budget for ComfyUI workflows."""
+"""Loose hardware safety ceiling (VRAM + RAM offloading pool + Tiled VAE) for ComfyUI."""
 
 from __future__ import annotations
 
@@ -8,11 +8,12 @@ import os
 from typing import Any
 
 _GIB = 1024 ** 3
-_DEFAULT_UNET_GIB = 8.0
-_BASE_GIB_PER_MP = 2.6
-_MIN_SAFE_MP = 0.75
-_UNKNOWN_VRAM_FALLBACK_MP = 2.0
-_UNKNOWN_VRAM_FALLBACK_MAX_SIDE = 2048
+_DEFAULT_RAM_GIB = 32.0
+_DEFAULT_WEIGHTS_GIB = 12.0
+_MIN_SAFE_MP = 0.5
+_MAX_ABSOLUTE_MP = 24.0
+_UNKNOWN_VRAM_FALLBACK_MP = 4.2
+_UNKNOWN_VRAM_FALLBACK_MAX_SIDE = 3072
 
 _UNET_CLASSES = frozenset({
     "UNETLoader",
@@ -35,6 +36,8 @@ _CLIP_CLASSES = frozenset({
 })
 
 _VAE_CLASSES = frozenset({"VAELoader"})
+
+_TILED_VAE_CLASSES = frozenset({"VAEDecodeTiled", "VAEEncodeTiled"})
 
 _CFG_NODE_CLASSES = frozenset({
     "KSampler",
@@ -193,7 +196,7 @@ def inspect_model_footprint(
     hints: Mapping[str, Any] | None = None,
     file_size_resolver: Callable[[str, str, str], int] | None = None,
 ) -> dict[str, Any]:
-    """Extract real disk weight footprint and structural activation flags from a workflow."""
+    """Extract real disk weight footprint and structural execution flags from a workflow."""
     resolver = file_size_resolver or _default_file_size_resolver
     refs: list[tuple[str, str, str]] = []
     seen_refs: set[tuple[str, str, str]] = set()
@@ -201,6 +204,7 @@ def inspect_model_footprint(
     uses_cfg = False
     has_multi_ref_node = False
     is_layered = False
+    uses_tiled_vae = False
 
     if isinstance(prompt, Mapping):
         for node in prompt.values():
@@ -218,6 +222,8 @@ def inspect_model_footprint(
                 has_multi_ref_node = True
             if cls in _LAYERED_NODE_CLASSES:
                 is_layered = True
+            if cls in _TILED_VAE_CLASSES:
+                uses_tiled_vae = True
 
             for field, val in inputs.items():
                 if not isinstance(val, str) or not val.strip():
@@ -236,6 +242,8 @@ def inspect_model_footprint(
                 has_multi_ref_node = True
             if cls in _LAYERED_NODE_CLASSES:
                 is_layered = True
+            if cls in _TILED_VAE_CLASSES:
+                uses_tiled_vae = True
 
     if isinstance(model_refs, list):
         for ref in model_refs:
@@ -275,7 +283,6 @@ def inspect_model_footprint(
     if isinstance(prompt, Mapping) and has_multi_ref_node:
         active_media = _prompt_has_active_media_images(prompt)
         if active_media is False:
-            # Dual-mode T2I+Edit workflow executing in pure T2I mode has no reference tokens.
             is_multi_ref = False
 
     if isinstance(hints, Mapping):
@@ -285,6 +292,8 @@ def inspect_model_footprint(
             is_multi_ref = hints["isMultiRef"]
         if isinstance(hints.get("isLayered"), bool):
             is_layered = hints["isLayered"]
+        if isinstance(hints.get("usesTiledVae"), bool):
+            uses_tiled_vae = hints["usesTiledVae"]
 
     return {
         "unetBytes": unet_bytes,
@@ -293,6 +302,7 @@ def inspect_model_footprint(
         "usesCfg": uses_cfg,
         "isMultiRef": is_multi_ref,
         "isLayered": is_layered,
+        "usesTiledVae": uses_tiled_vae,
     }
 
 
@@ -300,14 +310,22 @@ def compute_vram_resolution_budget(
     *,
     vram_total_bytes: int,
     vram_reserved_bytes: int = 0,
+    ram_total_bytes: int = 0,
     unet_bytes: int = 0,
     clip_bytes: int = 0,
     uses_cfg: bool = False,
     is_multi_ref: bool = False,
     is_layered: bool = False,
+    uses_tiled_vae: bool = False,
     hard_max_mp: float | None = None,
 ) -> dict[str, Any]:
-    """Compute theoretical safe megapixel & maxSide limits from GPU VRAM and model weights."""
+    """Compute a loose crash-prevention resolution ceiling using VRAM + RAM offload pool + Tiled VAE.
+
+    Unlike naive VRAM-minus-weights formulas, this accounts for ComfyUI's async weight
+    offloading into host RAM and tiled VAE decoding so high-RAM machines can run native
+    2K-4K models while still preventing OOM/pagefile freezes on extreme canvases or
+    low-memory systems.
+    """
     hard_cap = (
         float(hard_max_mp)
         if isinstance(hard_max_mp, (int, float))
@@ -325,66 +343,68 @@ def compute_vram_resolution_budget(
         return {
             "vramTotalBytes": 0,
             "vramReservedBytes": max(0, int(vram_reserved_bytes or 0)),
+            "ramTotalBytes": max(0, int(ram_total_bytes or 0)),
             "unetBytes": max(0, int(unet_bytes or 0)),
             "clipBytes": max(0, int(clip_bytes or 0)),
             "usesCfg": bool(uses_cfg),
             "isMultiRef": bool(is_multi_ref),
             "isLayered": bool(is_layered),
+            "usesTiledVae": bool(uses_tiled_vae),
             "safeMegapixels": safe_mp,
             "maxSide": _UNKNOWN_VRAM_FALLBACK_MAX_SIDE,
         }
 
-    vram_total_gib = float(vram_total_bytes) / _GIB
-    vram_reserved_gib = max(0.0, float(vram_reserved_bytes or 0)) / _GIB
+    vram_gib = float(vram_total_bytes) / _GIB
+    ram_gib = (float(ram_total_bytes) / _GIB) if ram_total_bytes and ram_total_bytes > 0 else _DEFAULT_RAM_GIB
 
-    # 1. Usable VRAM after OS/WDDM display reserve and explicit --reserve-vram
-    os_reserve_gib = min(3.0, max(1.0, vram_total_gib * 0.12))
-    effective_reserve_gib = max(os_reserve_gib, vram_reserved_gib)
-    usable_gib = max(2.0, vram_total_gib - effective_reserve_gib)
+    # 1. Total memory pool check (VRAM + usable host RAM for ComfyUI async weight offloading).
+    # Only dampens when weights risk spilling past RAM onto disk pagefile.
+    usable_ram_gib = max(0.0, ram_gib * 0.65 - 4.0)
+    total_pool_gib = vram_gib + usable_ram_gib
+    total_weights_bytes = max(0, int(unet_bytes or 0)) + max(0, int(clip_bytes or 0))
+    weights_gib = (float(total_weights_bytes) / _GIB) if total_weights_bytes > 0 else _DEFAULT_WEIGHTS_GIB
 
-    # 2. Activation headroom during DiT denoising
-    # When UNet exceeds ~78% of usable VRAM, ComfyUI activates async weight offloading and
-    # keeps ~22% of usable VRAM for activations — keep resolution lean to prevent PCIe thrashing.
-    unet_gib = (float(unet_bytes) / _GIB) if unet_bytes > 0 else _DEFAULT_UNET_GIB
-    headroom_gib = max(usable_gib * 0.22, usable_gib - unet_gib * 1.05)
-
-    if clip_bytes > 0 and (float(clip_bytes) / _GIB) > usable_gib * 0.85:
-        headroom_gib *= 0.90
-
-    # 3. Activation + VAE peak memory per megapixel
-    gib_per_mp = _BASE_GIB_PER_MP
-    if uses_cfg:
-        gib_per_mp *= 1.32
-    if is_multi_ref:
-        gib_per_mp *= 1.28
-    if is_layered:
-        gib_per_mp *= 2.5
-
-    raw_mp = headroom_gib / gib_per_mp
-
-    # 4. Architectural / RoPE coherence ceiling scaled gently with GPU VRAM tier
-    if vram_total_gib >= 32.0:
-        arch_max_mp = 6.0
-    elif vram_total_gib >= 20.0:
-        arch_max_mp = 4.2
+    if weights_gib <= total_pool_gib * 0.85:
+        pool_factor = 1.0
     else:
-        arch_max_mp = 3.2
+        pool_factor = max(0.35, (total_pool_gib * 0.85) / max(0.1, weights_gib))
 
-    if hard_cap is not None:
-        arch_max_mp = min(arch_max_mp, hard_cap)
+    # 2. GPU activation + decode ceiling.
+    # Weights can stream from RAM, so transient activation + VAE decode memory is the
+    # true GPU crash wall. Tiled VAE eliminates full-frame decode spikes and unlocks 4K.
+    os_overhead_gib = min(2.5, max(0.8, vram_gib * 0.10))
+    usable_vram_gib = max(2.0, vram_gib - os_overhead_gib)
 
-    safe_mp = round(max(_MIN_SAFE_MP, min(arch_max_mp, raw_mp)), 2)
-    # Allow wide/tall aspects up to ~2.4:1 within the megapixel ceiling.
-    max_side = int(min(4096, max(1024, round(math.sqrt(safe_mp * 1_000_000) * 1.65 / 64) * 64)))
+    if uses_tiled_vae:
+        vram_ceiling_mp = 0.38 * (usable_vram_gib ** 1.27)
+    else:
+        vram_ceiling_mp = 0.24 * (usable_vram_gib ** 1.16)
+
+    # 3. Gentle structural modifiers
+    effective_mp = vram_ceiling_mp * pool_factor
+    if uses_cfg:
+        effective_mp *= 0.85
+    if is_multi_ref:
+        effective_mp *= 0.90
+    if is_layered:
+        effective_mp *= 0.35
+
+    ceiling_cap = min(_MAX_ABSOLUTE_MP, hard_cap) if hard_cap is not None else _MAX_ABSOLUTE_MP
+    safe_mp = round(max(_MIN_SAFE_MP, min(ceiling_cap, effective_mp)), 2)
+
+    # Generous maxSide supporting ultra-wide / tall ratios (~2.4:1) within safe_mp.
+    max_side = int(min(8192, max(1024, round(math.sqrt(safe_mp * 1_000_000) * 1.75 / 64) * 64)))
 
     return {
         "vramTotalBytes": int(vram_total_bytes),
         "vramReservedBytes": int(max(0, vram_reserved_bytes or 0)),
+        "ramTotalBytes": int(max(0, ram_total_bytes or 0)),
         "unetBytes": int(max(0, unet_bytes or 0)),
         "clipBytes": int(max(0, clip_bytes or 0)),
         "usesCfg": bool(uses_cfg),
         "isMultiRef": bool(is_multi_ref),
         "isLayered": bool(is_layered),
+        "usesTiledVae": bool(uses_tiled_vae),
         "safeMegapixels": safe_mp,
         "maxSide": max_side,
     }
@@ -400,7 +420,7 @@ def estimate_prompt_vram_budget(
     vram_info: Mapping[str, int] | None = None,
     file_size_resolver: Callable[[str, str, str], int] | None = None,
 ) -> dict[str, Any]:
-    """Convenience entry combining live VRAM detection, disk model sizes, and physics budget."""
+    """Convenience entry combining live VRAM/RAM detection, disk model sizes, and safety ceiling."""
     hw = dict(vram_info) if vram_info is not None else detect_vram_info()
     fp = inspect_model_footprint(
         prompt=prompt,
@@ -412,10 +432,12 @@ def estimate_prompt_vram_budget(
     return compute_vram_resolution_budget(
         vram_total_bytes=int(hw.get("vramTotalBytes", 0) or 0),
         vram_reserved_bytes=int(hw.get("vramReservedBytes", 0) or 0),
+        ram_total_bytes=int(hw.get("ramTotalBytes", 0) or 0),
         unet_bytes=fp["unetBytes"],
         clip_bytes=fp["clipBytes"],
         uses_cfg=fp["usesCfg"],
         is_multi_ref=fp["isMultiRef"],
         is_layered=fp["isLayered"],
+        uses_tiled_vae=fp["usesTiledVae"],
         hard_max_mp=hard_max_mp,
     )

@@ -38,15 +38,18 @@ class HenjiccResolutionBoard(io.ComfyNode):
                                  io.Boolean.Input("fit", default=True),
                                  GenerationPreset.Input("preset", optional=True, display_name="Preset size"), io.Image.Input("image", optional=True),
                                  io.Combo.Input("alignment", options=["auto", "2", "8", "16", "32"], default="auto", optional=True),
-                                 io.Boolean.Input("vram_auto", default=False, optional=True)],
+                                 io.Boolean.Input("vram_auto", default=False, optional=True),
+                                 io.Float.Input("min_megapixels", default=0.0, min=0.0, max=16.0, step=0.1, optional=True)],
                          outputs=[io.Int.Output("width"), io.Int.Output("height")])
 
     @classmethod
-    def execute(cls, image=None, vram_auto=False, **settings):
+    def execute(cls, image=None, vram_auto=False, min_megapixels=0.0, **settings):
         if image is not None:
             if len(image.shape) != 4 or min(image.shape[:3]) < 1 or image.shape[-1] not in (3, 4):
                 raise ValueError("参考图片尺寸无效 / Invalid reference image shape")
             settings["image_size"] = [int(image.shape[2]), int(image.shape[1])]
+        if isinstance(min_megapixels, (int, float)) and not isinstance(min_megapixels, bool) and min_megapixels > 0:
+            settings["min_megapixels"] = float(min_megapixels)
         budget = None
         if vram_auto:
             settings, budget = _apply_vram_auto(

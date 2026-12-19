@@ -99,6 +99,20 @@ class PresetTests(unittest.TestCase):
         self.assertEqual(result["width"] % 16, 0)
         self.assertEqual(result["height"] % 16, 0)
 
+    def test_min_megapixels_floor_upscales_small_canvas_proportionally(self):
+        result = presets.resolution(
+            mode="custom",
+            profile="general",
+            width=1024,
+            height=1024,
+            megapixels=16.8,
+            min_megapixels=4.0,
+            alignment="32",
+        )
+        self.assertEqual((result["width"], result["height"]), (2016, 2016))
+        self.assertGreaterEqual(result["width"] * result["height"], 4_000_000)
+        self.assertEqual(result["width"] % 32, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

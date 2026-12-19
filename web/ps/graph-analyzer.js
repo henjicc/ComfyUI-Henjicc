@@ -118,6 +118,7 @@ const INTERNAL_SKIP_PARAM_FIELDS = new Set([
     "role_name",
     "save_to_disk",
     "vram_auto",
+    "min_megapixels",
 ]);
 
 const SAMPLER_OR_GUIDER_CLASSES = new Set([
@@ -1623,6 +1624,43 @@ function inferSize(graph, requirements, existing, sizeOverride) {
         }
     }
 
+    if (!size?.referenceSizeTarget) {
+        let refTarget;
+        const hasLayered = graph.sortedNodeIds.some(
+            id => graph.prompt[id].class_type === "EmptyQwenImageLayeredLatentImage",
+        );
+        for (const nodeId of graph.sortedNodeIds) {
+            const node = graph.prompt[nodeId];
+            if (
+                node.class_type === "HenjiccQwenReferenceList" &&
+                typeof node.inputs.reference_megapixels === "number" &&
+                node.inputs.reference_megapixels > 0
+            ) {
+                refTarget = { nodeId, field: "reference_megapixels", kind: "megapixels" };
+                break;
+            }
+            if (
+                hasLayered &&
+                node.class_type === "ImageScaleToMaxDimension" &&
+                typeof node.inputs.largest_size === "number"
+            ) {
+                refTarget = { nodeId, field: "largest_size", kind: "largest_size" };
+                break;
+            }
+            if (
+                node.class_type === "TextEncodeQwenImage21" &&
+                typeof node.inputs.resolution === "number" &&
+                node.inputs.resolution > 0
+            ) {
+                refTarget = { nodeId, field: "resolution", kind: "resolution_edge" };
+                break;
+            }
+        }
+        if (refTarget) {
+            size = { ...(size ?? { multipleOf }), referenceSizeTarget: refTarget };
+        }
+    }
+
     if (isPlainObject(sizeOverride)) {
         size = {
             ...(size ?? { multipleOf }),
@@ -2406,6 +2444,7 @@ export function analyzeComfyPrompt(prompt, options = {}) {
             ...(!inputs.size?.heightTarget && heightField ? { heightTarget: { nodeId: resolutionBoardId, field: heightField } } : {}),
             ...(typeof boardNode.inputs.min_side === "number" ? { minSide: boardNode.inputs.min_side } : {}),
             ...(typeof boardNode.inputs.max_side === "number" ? { maxSide: boardNode.inputs.max_side } : {}),
+            ...(typeof boardNode.inputs.min_megapixels === "number" && boardNode.inputs.min_megapixels > 0 ? { minMegapixels: boardNode.inputs.min_megapixels } : {}),
             ...(typeof boardNode.inputs.megapixels === "number" ? { megapixels: boardNode.inputs.megapixels } : {}),
         };
     }

@@ -24,7 +24,7 @@ PRESETS = {
         ),
     },
 }
-PROFILES = {"qwen21": (32, 4096, 4_300_000), "general": (8, 8192, 16_777_216)}
+PROFILES = {"qwen21": (32, 4096, 4_300_000), "general": (8, 8192, 20_000_000)}
 
 
 def number(value, name, low, high, integer=False):
@@ -36,12 +36,13 @@ def number(value, name, low, high, integer=False):
 
 def resolution(mode="preset", profile="qwen21", width=2048, height=2048,
                megapixels=4.2, fit=True, preset=None, image_size=None, alignment="auto",
-               max_side_override=None):
+               max_side_override=None, min_megapixels=0.0):
     if mode not in ("preset", "custom", "reference") or profile not in PROFILES or type(fit) is not bool:
         raise ValueError("尺寸模式无效 / Invalid sizing mode")
     number(width, "width", 8, 65536, True)
     number(height, "height", 8, 65536, True)
     number(megapixels, "megapixels", .001, 64)
+    number(min_megapixels, "min_megapixels", 0, 64)
     grid, max_side, max_pixels = PROFILES[profile]
     if max_side_override is not None:
         max_side = min(max_side, int(number(max_side_override, "max_side_override", 64, 65536, True)))
@@ -50,6 +51,7 @@ def resolution(mode="preset", profile="qwen21", width=2048, height=2048,
     if alignment != "auto":
         grid = math.lcm(grid, int(alignment)) if profile == "qwen21" else int(alignment)
     budget_pixels = min(max_pixels, megapixels * 1_000_000)
+    min_budget_pixels = min(budget_pixels, min_megapixels * 1_000_000) if min_megapixels > 0 else 0
     minimum = max(8, grid)
     if budget_pixels < minimum * minimum:
         raise ValueError("像素预算不足以容纳最小尺寸 / Pixel budget is below the minimum aligned size")
@@ -73,7 +75,10 @@ def resolution(mode="preset", profile="qwen21", width=2048, height=2048,
         width, height = iw * factor, ih * factor
         source = "reference"
     requested = (width, height)
-    width, height = (max(minimum, int(v / grid + .5) * grid) for v in requested)
+    if fit and min_budget_pixels > 0 and width * height < min_budget_pixels:
+        up_factor = math.sqrt(min_budget_pixels / max(1, width * height))
+        width, height = width * up_factor, height * up_factor
+    width, height = (max(minimum, int(v / grid + .5) * grid) for v in (width, height))
     if width > max_side or height > max_side or width * height > budget_pixels:
         if not fit:
             raise ValueError(f"超出尺寸或像素预算 / Sizing limit: {max_side}px, {budget_pixels / 1e6:g} MP")

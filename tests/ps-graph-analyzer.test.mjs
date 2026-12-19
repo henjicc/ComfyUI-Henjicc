@@ -347,6 +347,7 @@ test("analyzes Qwen Edit contract workflow (HenjiccSuperLoader compact slots + H
         resolutionBoardNodeId: "2",
         widthTarget: { nodeId: "2", field: "width" },
         heightTarget: { nodeId: "2", field: "height" },
+        referenceSizeTarget: { nodeId: "2b", field: "reference_megapixels", kind: "megapixels" },
         multipleOf: 32,
         megapixels: 4.2,
     });
