@@ -76,6 +76,12 @@ function scheduleDraftRefresh(delayMs = 250) {
     }, delayMs);
 }
 
+function handleWorkflowSwitch() {
+    if (!activePanel?.isMounted?.()) return;
+    activePanel.onWorkflowChanged?.();
+    scheduleDraftRefresh(30);
+}
+
 function getLocale() {
     return (
         app?.ui?.settings?.getSettingValue?.("Comfy.Locale") ??
@@ -494,6 +500,9 @@ app.registerExtension({
         app?.canvas?.canvas?.addEventListener?.("subgraph-opened", () => {
             scheduleDraftRefresh(150);
         });
+        app?.canvas?.canvas?.addEventListener?.("subgraph-closed", () => {
+            scheduleDraftRefresh(150);
+        });
 
         app?.extensionManager?.registerSidebarTab?.({
             id: SIDEBAR_TAB_ID,
@@ -504,6 +513,7 @@ app.registerExtension({
             render(container) {
                 if (!container) return;
                 if (activePanel && activePanel.container === container && activePanel.isMounted?.()) {
+                    handleWorkflowSwitch();
                     return;
                 }
                 activePanel?.dispose();
@@ -528,8 +538,12 @@ app.registerExtension({
     },
 
     afterConfigureGraph() {
-        if (!activePanel?.isMounted?.()) return;
-        activePanel.render();
-        scheduleDraftRefresh(80);
+        handleWorkflowSwitch();
+    },
+
+    // ComfyUI 0.49+ retained tab switching swaps live LGraph instances without
+    // re-running afterConfigureGraph, emitting afterLoadGraph instead.
+    afterLoadGraph() {
+        handleWorkflowSwitch();
     },
 });

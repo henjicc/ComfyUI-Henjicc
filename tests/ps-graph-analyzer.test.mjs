@@ -22,7 +22,7 @@ import {
     walkUiGraph,
     writeNodeOverride,
 } from "../web/ps/graph-analyzer.js";
-import { createTranslator, getCompatibilityMessageKey } from "../web/ps/publisher-ui.js";
+import { createPsBridgePanel, createTranslator, getCompatibilityMessageKey } from "../web/ps/publisher-ui.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -809,4 +809,130 @@ test("recognizes SaveSVGNode and HenjiccOutput(svg_vector / layer_stack) and dis
     assert.equal(validated[0].pyHash, t2svgPkg.contentHash);
     assert.equal(validated[1].pyHash, i2svgPkg.contentHash);
     assert.equal(validated[2].pyHash, splitPkg.contentHash);
+});
+
+test("ps-bridge registers afterLoadGraph and panel updates immediately across compatible/incompatible switches", async () => {
+    const entrySource = await readFile(path.join(REPO_ROOT, "web", "ps-bridge.js"), "utf8");
+    assert.match(entrySource, /\bafterLoadGraph\s*\(\s*\)/, "must hook afterLoadGraph for retained tab switches");
+    assert.match(entrySource, /\bafterConfigureGraph\s*\(\s*\)/, "must keep afterConfigureGraph for fresh loads");
+
+    // Minimal DOM shim sufficient for createPsBridgePanel render assertions
+    class FakeEl {
+        constructor(tag) {
+            this.tagName = tag.toUpperCase();
+            this.className = "";
+            this.textContent = "";
+            this.children = [];
+            this.attributes = {};
+            this.dataset = {};
+            this.parentElement = null;
+            this.isConnected = true;
+        }
+        append(...nodes) {
+            for (const n of nodes) {
+                if (n && typeof n === "object" && n.tagName === "#FRAGMENT") {
+                    this.append(...n.children);
+                    continue;
+                }
+                if (n && typeof n === "object") {
+                    n.parentElement = this;
+                    this.children.push(n);
+                }
+            }
+        }
+        replaceChildren(...nodes) {
+            this.children = [];
+            this.append(...nodes);
+        }
+        setAttribute(k, v) { this.attributes[k] = String(v); }
+        addEventListener() {}
+        removeEventListener() {}
+        contains() { return false; }
+        querySelector() { return null; }
+        remove() { this.parentElement = null; this.isConnected = false; }
+        findByClass(cls) {
+            if (this.className.split(/\s+/).includes(cls)) return this;
+            for (const c of this.children) {
+                const hit = c.findByClass?.(cls);
+                if (hit) return hit;
+            }
+            return null;
+        }
+    }
+
+    const prevDocument = globalThis.document;
+    const prevHTMLInputElement = globalThis.HTMLInputElement;
+    globalThis.HTMLInputElement = class {};
+    globalThis.document = {
+        documentElement: { lang: "zh-CN" },
+        activeElement: null,
+        createElement: tag => new FakeEl(tag),
+        createElementNS: (_ns, tag) => new FakeEl(tag),
+        createDocumentFragment: () => new FakeEl("#fragment"),
+    };
+
+    try {
+        const videoGraph = {
+            id: "g-video",
+            extra: {},
+            _prompt: { "1": { class_type: "SaveVideo", inputs: {} } },
+        };
+        const imageGraph = {
+            id: "g-image",
+            extra: {},
+            _prompt: {
+                "1": { class_type: "CLIPTextEncode", inputs: { text: "cat" } },
+                "2": { class_type: "SaveImage", inputs: { images: ["1", 0] } },
+            },
+        };
+
+        const mockApp = {
+            graph: videoGraph,
+            extensionManager: { workflow: { activeWorkflow: { instanceId: "tab-video", filename: "video.json" } } },
+            ui: { settings: { getSettingValue: () => "zh-CN", addEventListener() {}, removeEventListener() {} } },
+            async graphToPrompt(g) {
+                return { output: g._prompt };
+            },
+        };
+        const mockApi = {
+            async fetchApi() {
+                return { ok: true, async json() { return { workflows: [] }; } };
+            },
+        };
+
+        const container = new FakeEl("div");
+        const panel = createPsBridgePanel({
+            container,
+            app: mockApp,
+            api: mockApi,
+            onSync: async () => null,
+            onNotify: () => {},
+        });
+
+        // 1. Starts on incompatible video workflow
+        await panel.refreshDraft();
+        assert.ok(container.findByClass("ps-incompat-box"), "expected incompatible notice on video workflow");
+        assert.equal(container.findByClass("ps-sync-btn"), null);
+
+        // 2. Switch to compatible image workflow
+        mockApp.graph = imageGraph;
+        mockApp.extensionManager.workflow.activeWorkflow = { instanceId: "tab-image", filename: "image.json" };
+        panel.onWorkflowChanged();
+        await panel.refreshDraft();
+        assert.ok(container.findByClass("ps-sync-btn"), "expected sync button on compatible image workflow");
+        assert.equal(container.findByClass("ps-incompat-box"), null);
+
+        // 3. Switch BACK to retained incompatible video workflow (simulates afterLoadGraph)
+        mockApp.graph = videoGraph;
+        mockApp.extensionManager.workflow.activeWorkflow = { instanceId: "tab-video", filename: "video.json" };
+        panel.onWorkflowChanged();
+        await panel.refreshDraft();
+        assert.ok(container.findByClass("ps-incompat-box"), "expected incompatible notice immediately after switching back");
+        assert.equal(container.findByClass("ps-sync-btn"), null);
+
+        panel.dispose();
+    } finally {
+        globalThis.document = prevDocument;
+        globalThis.HTMLInputElement = prevHTMLInputElement;
+    }
 });

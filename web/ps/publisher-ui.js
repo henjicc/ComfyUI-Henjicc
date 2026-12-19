@@ -185,6 +185,12 @@ function el(tag, className, text) {
     return node;
 }
 
+function readActiveWorkflowKey(app) {
+    const wf = app?.extensionManager?.workflow?.activeWorkflow;
+    if (!wf || typeof wf !== "object") return "";
+    return String(wf.instanceId ?? wf.path ?? wf.key ?? wf.filename ?? "");
+}
+
 function readActiveWorkflowName(app) {
     const raw =
         app?.extensionManager?.workflow?.activeWorkflow?.filename ??
@@ -226,6 +232,8 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
     let draftRevision = 0;
     let draftSnapshot = null;
     let initDraftTimer = null;
+    let lastGraphRef = app?.graph ?? null;
+    let lastWorkflowKey = readActiveWorkflowKey(app);
 
     const t = (msg, values) => createTranslator(getLocale(app))(msg, values);
 
@@ -235,12 +243,27 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
 
     const currentWorkflowId = () => readGraphOverrides(app?.graph).workflowId ?? "";
 
+    const onWorkflowChanged = () => {
+        if (disposed) return;
+        const nextGraph = app?.graph ?? null;
+        const nextKey = readActiveWorkflowKey(app);
+        if (nextGraph !== lastGraphRef || nextKey !== lastWorkflowKey) {
+            lastGraphRef = nextGraph;
+            lastWorkflowKey = nextKey;
+            statusMessage = "";
+            statusIsError = false;
+            confirmDeleteId = null;
+        }
+        render();
+    };
+
     const refreshDraft = async () => {
-        if (disposed || !app?.graph) return;
+        const graph = app?.graph ?? null;
+        if (disposed || !graph) return;
         const rev = ++draftRevision;
         try {
-            const { output } = await app.graphToPrompt(app.graph);
-            if (disposed || rev !== draftRevision) return;
+            const { output } = await app.graphToPrompt(graph);
+            if (disposed || rev !== draftRevision || app?.graph !== graph) return;
             if (!output || Object.keys(output).length === 0) {
                 draftSnapshot = {
                     empty: true,
@@ -253,11 +276,11 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
                     },
                 };
             } else {
-                const overrides = readGraphOverrides(app.graph);
+                const overrides = readGraphOverrides(graph);
                 const objectInfo = typeof fetchObjectInfo === "function"
                     ? await fetchObjectInfo(output, overrides)
                     : undefined;
-                if (disposed || rev !== draftRevision) return;
+                if (disposed || rev !== draftRevision || app?.graph !== graph) return;
 
                 const compatibility = assessPsCompatibility(output, {
                     overrides,
@@ -781,6 +804,7 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
             return !disposed && root.parentElement === container && root.isConnected;
         },
         render,
+        onWorkflowChanged,
         refreshWorkflows,
         refreshDraft,
         setSyncing(next) {
