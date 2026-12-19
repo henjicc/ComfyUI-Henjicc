@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping
-from functools import wraps
+from functools import lru_cache, wraps
 import hashlib
 import json
 import logging
+import pathlib
+import re
 from typing import Any
 
 from aiohttp import web
@@ -46,6 +48,22 @@ def _detect_comfyui_version() -> str:
         if isinstance(version, str) and version.strip():
             return version.strip()
     except Exception:
+        pass
+    return "unknown"
+
+
+@lru_cache(maxsize=1)
+def _detect_node_version() -> str:
+    pyproject = pathlib.Path(__file__).resolve().parent.parent / "pyproject.toml"
+    try:
+        text = pyproject.read_text(encoding="utf-8")
+        sections = re.split(r"(?m)^\[", text)
+        for part in sections:
+            if part.startswith("project]"):
+                match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', part)
+                if match:
+                    return match.group(1).strip()
+    except OSError:
         pass
     return "unknown"
 
@@ -225,6 +243,7 @@ def register_ps_bridge_routes(
             {
                 "bridgeAvailable": True,
                 "protocolVersion": PROTOCOL_VERSION,
+                "nodeVersion": _detect_node_version(),
                 "comfyuiVersion": _detect_comfyui_version(),
                 "rawBlobTransfer": True,
                 "workflowSync": True,

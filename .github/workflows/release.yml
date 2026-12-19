@@ -1,0 +1,207 @@
+name: Release Node Pack
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "可选：指定已推送的发布标签（留空则仅试跑打包校验，不对外发布）"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.release_tag || '' }}
+
+      - name: Private content check
+        run: bash .githooks/pre-commit --all
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Verify version and CHANGELOG
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ] || [ -n "${{ inputs.release_tag }}" ]; then
+            python scripts/verify_release_version.py "$RELEASE_TAG"
+          else
+            python scripts/verify_release_version.py
+          fi
+
+      - name: Run release tooling unit tests
+        run: |
+          python -m unittest tests.test_release_tooling -v
+          node --test tests/release-manifest.test.mjs
+
+      - name: Pack clean node ZIP
+        run: python scripts/pack_node_release.py --out-dir release-assets
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: comfyui-henjicc-release-assets
+          path: release-assets/ComfyUI-Henjicc_*.zip
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' || inputs.release_tag != ''
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.release_tag || '' }}
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: comfyui-henjicc-release-assets
+          path: release-assets
+
+      - name: Prepare release notes
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          python scripts/release_notes.py "$RUNNER_TEMP/release-notes.md"
+          python scripts/release_notes.py --body-only "$RUNNER_TEMP/release-notes-body.md"
+
+      - name: Publish GitHub Release atomically
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")"
+          zip_src="release-assets/ComfyUI-Henjicc_${version}.zip"
+          test -f "$zip_src"
+          (cd release-assets && sha256sum "ComfyUI-Henjicc_${version}.zip" > SHA256SUMS.txt)
+          upload_assets=("$zip_src" release-assets/SHA256SUMS.txt)
+
+          current_latest_tag="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
+          eval "$(VERSION="$version" CURRENT_LATEST_TAG="$current_latest_tag" node --input-type=module -e '
+            import { STABLE_ALIAS_ZIP, isPrerelease, shouldAdvanceStableLatest } from "./scripts/publish_node_manifest.mjs";
+            const version = process.env.VERSION;
+            const currentStable = (process.env.CURRENT_LATEST_TAG || "").replace(/^v/i, "") || null;
+            console.log(`is_prerelease=${isPrerelease(version) ? "true" : "false"}`);
+            console.log(`should_mark_latest=${shouldAdvanceStableLatest(version, currentStable) ? "true" : "false"}`);
+            console.log(`zip_alias=${JSON.stringify(STABLE_ALIAS_ZIP)}`);
+          ')"
+
+          if [[ "$is_prerelease" == "true" ]]; then
+            release_flags=(--prerelease --latest=false)
+          else
+            alias_dir="$RUNNER_TEMP/alias-assets"
+            rm -rf "$alias_dir"
+            mkdir -p "$alias_dir"
+            cp "$zip_src" "$alias_dir/$zip_alias"
+            (cd "$alias_dir" && sha256sum "$zip_alias") >> release-assets/SHA256SUMS.txt
+            upload_assets+=("$alias_dir/$zip_alias")
+            if [[ "$should_mark_latest" == "true" ]]; then
+              release_flags=(--latest)
+            else
+              release_flags=(--latest=false)
+            fi
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${upload_assets[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${upload_assets[@]}" \
+              --title "ComfyUI-Henjicc v$version" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --draft
+          fi
+          gh release edit "$RELEASE_TAG" \
+            --draft=false \
+            --title "ComfyUI-Henjicc v$version" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            "${release_flags[@]}"
+
+      - name: Publish signed node manifest and optional CNB mirror
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          UPDATER_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATER_SIGNING_PRIVATE_KEY }}
+        run: node scripts/publish_node_manifest.mjs release-assets "$RUNNER_TEMP/release-notes-body.md"
+
+      - name: Sync signed node manifest to domestic origin
+        shell: bash
+        env:
+          ECS_HOST: ${{ secrets.ECS_HOST }}
+          ECS_USER: ${{ secrets.ECS_USER }}
+          ECS_SSH_KEY: ${{ secrets.ECS_SSH_KEY }}
+          ECS_SSH_KNOWN_HOSTS: ${{ secrets.ECS_SSH_KNOWN_HOSTS }}
+          ECS_REMOTE_DIR: ${{ secrets.ECS_REMOTE_DIR }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for var in ECS_HOST ECS_USER ECS_SSH_KEY ECS_SSH_KNOWN_HOSTS ECS_REMOTE_DIR; do
+            if [ -z "${!var}" ]; then
+              missing+=("$var")
+            fi
+          done
+          if [ "${#missing[@]}" -eq 5 ]; then
+            echo "::notice::未配置源站部署 Secrets，跳过自有域名节点更新清单同步"
+            exit 0
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::缺少必填源站部署 Secrets：${missing[*]}"
+            exit 1
+          fi
+
+          remote_dir="$(printf '%s' "$ECS_REMOTE_DIR" | tr -d '\r\n')"
+          if [[ "$remote_dir" =~ ^/+$ ]] || [[ "$remote_dir" == *".."* ]] || [[ "$remote_dir" =~ [[:space:]] ]]; then
+            echo "::error::ECS_REMOTE_DIR 配置不安全"
+            exit 1
+          fi
+          remote_dir="${remote_dir%/}/"
+
+          stage="$RUNNER_TEMP/node-manifest"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp release-assets/comfyui-update.json "$stage/comfyui-update.json"
+          if [ -f release-assets/comfyui-latest.js ]; then
+            cp release-assets/comfyui-latest.js "$stage/comfyui-latest.js"
+          fi
+
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$ECS_SSH_KEY" | tr -d '\r' > "$ssh_dir/deploy_key"
+          printf '%s\n' "$ECS_SSH_KNOWN_HOSTS" | tr -d '\r' > "$ssh_dir/known_hosts"
+
+          # 不使用 --delete，保护同目录下的官网文件与插件 update.json
+          rsync -rlpzc --omit-dir-times --delay-updates --chmod=D755,F644 \
+            -e "ssh -i $ssh_dir/deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15" \
+            "$stage/" "${ECS_USER}@${ECS_HOST}:${remote_dir}"

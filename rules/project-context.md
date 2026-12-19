@@ -1,5 +1,6 @@
 ---
 template_state: ready
+template_version: 34
 ---
 
 # 项目上下文
@@ -30,6 +31,7 @@ template_state: ready
 | `assets/` | 开源品牌矢量图标（`icon.svg` 供 `[tool.comfy]` Registry 展示，`brand-tile.svg` 供 README 展示；深底 `#111827` + 新版蓝标 `#09A8F7`） |
 | `tests/` | 节点计算、边界、请求安全及前端交互回归 |
 | `rules/ps-co-dev.md` | 与 Photoshop 插件仓 `henji-ai-ps` 的双仓协作与 Henji Bridge v1 协议同步规范 |
+| `rules/release-and-distribution.md`、`scripts/verify_release_version.py`、`scripts/release_notes.py`、`scripts/publish_node_manifest.mjs` | SemVer 版本与 `CHANGELOG.md` 强校验、GitHub Release / CNB 镜像与 Ed25519 签名更新清单（`comfyui-update.json`） |
 | `rules/private-content.md`、`.githooks/pre-commit` | 开源隐私门禁、本地三层目录保护与 CI 全量扫描（`.github/workflows/privacy-check.yml`） |
 | `.local-data/dev-env.md`（不进 Git） | 本机双仓路径、ComfyUI 宿主启动参数与端口（被 `.gitignore` 忽略并受钩子保护，仅本机 AI 读取） |
 
@@ -56,4 +58,4 @@ template_state: ready
 - 使用实际宿主的 Python，并将宿主根目录加入 `PYTHONPATH`，仅运行与当前改动相关的精准测试模块（如 `python -m unittest tests.test_ps_bridge -v`）；前端扩展仅运行相关单测文件（如 `node --test tests/ps-graph-analyzer.test.mjs`）。日常严禁全量 `unittest discover` 或 `tests/*.test.mjs` 扫测（已由底层钩子与守卫拦截，确需全量时显式设置 `HENJI_ALLOW_FULL_TEST=1`，详单见 [验证与完成标准](testing.md)）。不在这里保存个人绝对路径、固定端口、硬件清单或本机测试流水账。
 - 控制宿主前按 [控制操作规程](comfyui-nodes.md#控制操作规程) 核验服务、队列及活动页面。纯文档和规则变更无需启动服务；节点联调仅运行任务所需的最小图，不修改用户日常工作流。
 - 源码、schema、依赖配置和测试是实现事实入口；README 说明节点功能，规则维护流程见 [rule-maintenance.md](rule-maintenance.md)。`ready` 保持不变，日常整理不重复初始化。
-- Registry 发布入口为 `.github/workflows/publish.yml`，仅 main 分支版本号变化或手动触发时执行，已上传版本跳过；版本在 `pyproject.toml`，发布说明在 `CHANGELOG.md`。发布依赖 GitHub Actions secret `REGISTRY_ACCESS_TOKEN`，密钥不得提交；上传成功与 Registry 审核、Manager 可安装状态分别核验。
+- 双轨发布入口：Comfy Registry 发布见 `.github/workflows/publish.yml`（`main` 分支 `pyproject.toml` 版本变更或手动触发），GitHub Release + 国内镜像 + 签名清单 `comfyui-update.json` 发布见 `.github/workflows/release.yml`（`v*.*.*` Tag 或手动触发）；版本唯一事实源在 `pyproject.toml`（同时由 `/henjicc/ps/capabilities` 作为 `nodeVersion` 上报），发布说明唯一事实源在 `CHANGELOG.md`。官网专题页托管在 `henji-ai-ps` 仓 `site/`（`https://henjihenji.com/t/henji-ai-ps/#comfyui`）。发布凭据（`REGISTRY_ACCESS_TOKEN`、`UPDATER_SIGNING_PRIVATE_KEY`、`CNB_TOKEN` 及 ECS 部署 Secrets）仅存 GitHub Actions Secrets，严禁提交。

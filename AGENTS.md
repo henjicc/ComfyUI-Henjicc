@@ -24,7 +24,7 @@
 - 若规则导致暂停、请求确认或无法完成，指出具体文件与条款，说明缺少的决定或权限，区分明确要求与自己的推断。
 - 不删除、覆盖、stash 或误提交用户已有改动；不泄漏敏感信息，不伪造成功。不擅自执行强制推送、历史改写、真实数据删除、生产变更、发布、部署、付费或对外发消息。
 - **仓库贡献记录只归属用户本人**：禁止在提交信息、作者与提交者字段、`Co-Authored-By` 等尾注、PR 标题与描述中加入任何 AI 工具、模型或其厂商的署名、标识、链接或“由 … 生成”字样。此项没有例外，优先于工具自身默认行为。
-- 本任务的普通提交和推送已配置的当前上游按 Git 规则自主执行；其他外部副作用确认现有授权是否覆盖对象、环境和范围，缺失时才请求授权。
+- 本任务的普通提交和推送已配置的当前上游按 Git 规则自主执行；高风险改动（CI/发布流程、自动更新、鉴权或破坏性迁移）只提交不自动推送，待用户确认后再推送；发布 Tag、Registry 上传、部署、付费或对外发消息不由此自动授权。
 - **精准测试硬约束（底层已拦截）**：日常改动**严禁运行全量测试**（禁止 `python -m unittest discover`、无参 `python -m unittest`、无参/目录 `pytest`、`node --test` 无参或 `tests/*.test.mjs` 通配符）。单次仅允许运行与当前改动直接相关的具体测试模块或文件（上限 5 个，如 `python -m unittest tests.test_ps_bridge -v` 或 `node --test tests/ps-graph-analyzer.test.mjs`）；底层已通过 `.agents/hooks.json`、`.claude/settings.json`、`tests/__init__.py`、`tests/conftest.py` 强制拦截。仅在 CI 或用户明确授权的全量回归场景下，方可显式设置 `HENJI_ALLOW_FULL_TEST=1` 放行。详情见 [`rules/testing.md`](rules/testing.md)。
 
 ## 私人内容不进仓库
@@ -98,6 +98,8 @@
 | 修改界面、样式、文案或交互 | [`frontend-ui.md`](rules/frontend-ui.md) |
 | 实现或修改 I/O、后台任务的错误、恢复、日志或状态链路 | [`observability.md`](rules/observability.md) |
 | 实现输入校验、鉴权、敏感数据处理或有外部/破坏性副作用的操作 | [`security.md`](rules/security.md) |
+| 调整版本号、撰写更新日志、配置 Registry / Release 流水线、签名更新清单，或维护对外 README | [`release-and-distribution.md`](rules/release-and-distribution.md) |
+| 涉及特定技术栈、平台或领域的实现；沉淀可跨项目复用的经验 | [`experience/README.md`](rules/experience/README.md) 的索引，再读命中的文件 |
 | 项目事实失效、稳定约束变化、规则冲突或维护规则 | [`rule-maintenance.md`](rules/rule-maintenance.md) |
 
 链接是阅读入口，不要求递归读取所有被引用文件；实际触发对应领域时再读取。初始化整体裁剪时需检查全部规则的适用性。

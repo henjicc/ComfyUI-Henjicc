@@ -4,12 +4,18 @@
 
 # ComfyUI-Henjicc · 痕继痕迹
 
-面向 ComfyUI 图片、视频和音频工作流的自定义节点包。把素材选择、提示词引用、参考图处理和尺寸设置集中起来，配合原生节点完成生成与编辑。
+面向 ComfyUI 图片、视频、音频工作流与 Photoshop 双向联动（Henji Bridge v1）的 V3 自定义节点包。把素材选择、提示词引用、参考图处理、尺寸控制与 Photoshop 实时协作集中在一起，配合原生节点完成高效创作。
 
-[简明安装指南](INSTALL.zh-CN.md) · [安装](#安装) · [快速开始](#快速开始) · [节点一览](#节点一览) · [常见问题](#常见问题) · [问题反馈](#问题反馈)
+[官网专题与下载](https://henjihenji.com/t/henji-ai-ps/#comfyui) · [简明安装指南](INSTALL.zh-CN.md) · [安装](#安装) · [快速开始](#快速开始) · [节点一览](#节点一览) · [常见问题](#常见问题) · [问题反馈](#问题反馈)
+
+[![官网专题](https://img.shields.io/badge/官网专题-henjihenji.com%2Ft%2Fhenji--ai--ps-09A8F7?style=flat-square)](https://henjihenji.com/t/henji-ai-ps/#comfyui)
+[![Latest Release](https://img.shields.io/github/v/release/henjicc/ComfyUI-Henjicc?style=flat-square&label=Latest&color=1473E6)](https://github.com/henjicc/ComfyUI-Henjicc/releases)
+[![Comfy Registry](https://img.shields.io/badge/Comfy%20Registry-comfyui--henjicc-6366f1?style=flat-square)](https://registry.comfy.org/zh/publishers/henjicc/nodes/comfyui-henjicc)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](./LICENSE)
 
 ## 主要功能
 
+- **Photoshop 双向桥接（Henji Bridge v1）**：配合 [痕迹 AI · Photoshop 版](https://github.com/henjicc/henji-ai-ps)（[官网](https://henjihenji.com/t/henji-ai-ps/)），使用 `HenjiccLayerInput` 与 `HenjiccOutput` 节点将任意图像/遮罩/SVG 工作流一键同步至 Photoshop 面板，支持保存即自动同步、硬件显存遥测自适应分辨率与缺模型预检。
 - **一个面板管理多种素材**：上传、粘贴、拖放或从资源库选择图片、视频与音频，在提示词中引用具体素材。
 - **多图参考与尺寸控制**：按每张图的比例和像素预算处理参考图，将图片列表分配到独立接口，用尺寸画板设置输出宽高。
 - **本地资源库**：浏览 ComfyUI 的 input、output、temp，搜索文件与标签，评分、批量标记并预览音视频；也可从原生 LoadImage 打开。
@@ -110,10 +116,12 @@ python -m pip install aiohttp av numpy Pillow
 
 | 节点 | 内部 ID | 用途 |
 | --- | --- | --- |
+| PS 图层输入 | `HenjiccLayerInput` | 接收 Photoshop 选区、图层与遮罩并保留透明通道（脱离 PS 也可独立预览） |
+| PS 输出回传 | `HenjiccOutput` | 声明回传语义（编辑回填、透明抠图、蒙版、图层栈或 SVG 矢量）直传 Photoshop |
 | 超级输入 | `HenjiccSuperLoader` | 聚合图片、视频、音频、提示词和预设尺寸 |
 | 参考图处理 | `HenjiccQwenReferenceList` | 输出有序 IMAGE 列表、首张原图、提示词及自动文生图模式 |
-| 图片组分配 | `HenjiccImageListToSlots` | 聚合 IMAGE 列表或 batch，分配至十个独立 IMAGE 接口 |
-| 尺寸画板 | `HenjiccResolutionBoard` | 根据预设、参考图或手动设置计算宽高 |
+| 图片组分配 | `HenjiccImageListToSlots` | 聚合 IMAGE 列表或 batch，分配至十六个独立 IMAGE 接口 |
+| 尺寸画板 | `HenjiccResolutionBoard` | 根据预设、参考图或手动设置计算宽高，并支持显存/内存安全像素预算 |
 | MiniMax H3 素材适配 | `HenjiccMiniMaxMedia` | 为原生 H3 参考生视频、首尾帧生成准备条件 |
 | MiniMax H3 角色替换素材 | `HenjiccH3RoleInputs` | 准备角色图片、参考视频时序和模型帧数 |
 | MiniMax H3 成片时序 | `HenjiccH3VideoOutput` | 按原生 24 fps 同步裁切生成画面与音轨，输出 VIDEO |
@@ -211,9 +219,11 @@ node --test tests/*.test.mjs
 
 ### 发布更新
 
-发布由 [GitHub Actions](.github/workflows/publish.yml) 执行，使用仓库的 Actions secret `REGISTRY_ACCESS_TOKEN`；密钥不写入代码。首次配置或密钥失效时，维护者需将 Registry 发布密钥保存至 GitHub 仓库的 **Settings → Secrets and variables → Actions**。
+本仓采用双轨版本发布流程（规则见 [发版与分发规范](rules/release-and-distribution.md)），唯一事实源为 [`pyproject.toml`](pyproject.toml) 与 [`CHANGELOG.md`](CHANGELOG.md)：
 
-准备发布时，更新 `pyproject.toml` 中的 `version`（如 `0.1.1` → `0.1.2`），在 [更新记录](CHANGELOG.md) 添加对应版本说明，再推送到 `main`。只有版本号变化才自动上传；普通代码、文档或其他元数据改动不会上传。可在 Actions 手动运行以重试，已上传的版本会跳过。上传成功后仍需等待 Registry 审核及 Manager 目录同步。
+1. **本地强校验**：更新 `pyproject.toml` 中的 `version` 并在 `CHANGELOG.md` 添加对应 `## [x.y.z] - YYYY-MM-DD` 实质说明后，运行 `python scripts/verify_release_version.py`。
+2. **Comfy Registry 发布**（[publish.yml](.github/workflows/publish.yml)）：推送 `main` 且 `pyproject.toml` 版本变化时自动校验并上传（依赖 Secret `REGISTRY_ACCESS_TOKEN`）；上传后仍需等待 Registry 审核及 Manager 目录同步。
+3. **GitHub Release、国内镜像与签名清单**（[release.yml](.github/workflows/release.yml)）：推送 `v<version>` Tag 触发，打包纯净 `ComfyUI-Henjicc_<ver>.zip`、固定别名 `ComfyUI-Henjicc.zip` 与 `SHA256SUMS.txt`，并签署 `comfyui-update.json` 同步至 `https://henjihenji.com/t/henji-ai-ps/comfyui-update.json` 与 GitHub/CNB `update-manifest`，供桌面安装器与 Photoshop 插件无代理安全校验安装。
 
 ## 问题反馈
 
