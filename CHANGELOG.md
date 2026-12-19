@@ -9,7 +9,7 @@
 - 新增 `HenjiccLayerInput` 与 `HenjiccOutput` V3 协议节点及 `/henjicc/ps/*` 安全路由（支持本机/局域网 UXP 兼容与远程 `HENJICC_PS_TOKEN` Bearer 鉴权）。
 - 新增 ComfyUI Nodes 2.0 侧边栏同步扩展：支持工作流保存即自动同步至 Photoshop 插件、一键深链 `henjicc_open` 跳转画布编辑、自动拦截非图像工作流。
 - 新增硬件遥测接口（`/henjicc/ps/telemetry`）与基于显存、系统内存及分块 VAE 的自适应分辨率安全护栏。
-- Preflight 预检支持按相似度返回本机候选权重列表，完整保留透明通道、图层栈顺序命名与 SVG 矢量输出。
+- Preflight 预检支持按模型家族防串型匹配返回本机候选权重列表，完整保留透明通道、图层栈顺序命名与 SVG 矢量输出，并加固工作流并发读写互斥锁与单遍 Blob SHA-256 哈希。
 
 ### 通用素材与多图节点
 

@@ -236,6 +236,8 @@ class PsBlobStore:
         width: int,
         height: int,
         expected_sha256: str | None = None,
+        *,
+        precomputed_sha256: str | None = None,
     ) -> tuple[str, str]:
         if not isinstance(raw_bytes, (bytes, bytearray, memoryview)):
             raise ValueError("原始图像数据必须是字节流")
@@ -257,7 +259,7 @@ class PsBlobStore:
             raise ValueError(f"原始像素字节长度不匹配: 期望 {expected_len}, 实际 {raw_len}")
 
         data = bytes(raw_bytes) if not isinstance(raw_bytes, bytes) else raw_bytes
-        digest = hashlib.sha256(data).hexdigest()
+        digest = validate_sha256(precomputed_sha256) if precomputed_sha256 is not None else hashlib.sha256(data).hexdigest()
         if expected_sha256 is not None:
             norm_expected = validate_sha256(expected_sha256)
             if not hmac.compare_digest(digest, norm_expected):
@@ -281,6 +283,8 @@ class PsBlobStore:
         self,
         encoded_bytes: bytes | bytearray | memoryview,
         expected_sha256: str | None = None,
+        *,
+        precomputed_sha256: str | None = None,
     ) -> tuple[str, str]:
         if not isinstance(encoded_bytes, (bytes, bytearray, memoryview)) or len(encoded_bytes) == 0:
             raise ValueError("图像数据不能为空")
@@ -288,7 +292,7 @@ class PsBlobStore:
             raise ValueError(f"图像大小超出上限（{MAX_BLOB_BYTES} 字节）")
 
         data = bytes(encoded_bytes) if not isinstance(encoded_bytes, bytes) else encoded_bytes
-        digest = hashlib.sha256(data).hexdigest()
+        digest = validate_sha256(precomputed_sha256) if precomputed_sha256 is not None else hashlib.sha256(data).hexdigest()
         if expected_sha256 is not None:
             norm_expected = validate_sha256(expected_sha256)
             if not hmac.compare_digest(digest, norm_expected):

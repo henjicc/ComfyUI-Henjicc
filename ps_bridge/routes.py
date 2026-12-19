@@ -109,6 +109,7 @@ def register_ps_bridge_routes(
     semaphore = asyncio.Semaphore(4)
     upload_semaphore = asyncio.Semaphore(4)
     blob_stores: dict[str, PsBlobStore] = {}
+    workflow_stores: dict[str, PsWorkflowStore] = {}
 
     async def run_limited(fn: Callable[..., Any], *args: Any) -> Any:
         """Run blocking work in a worker thread, holding the semaphore until the worker thread truly exits."""
@@ -167,7 +168,12 @@ def register_ps_bridge_routes(
             raise web.HTTPForbidden(text="未知用户") from exc
         if not root:
             raise web.HTTPForbidden(text="无法获取用户工作流存储目录")
-        return PsWorkflowStore(root)
+        norm_root = str(pathlib.Path(root).resolve())
+        store = workflow_stores.get(norm_root)
+        if store is None:
+            store = PsWorkflowStore(norm_root)
+            workflow_stores[norm_root] = store
+        return store
 
     def run_preflight_sync(
         requirements: Mapping[str, Any],
@@ -300,7 +306,9 @@ def register_ps_bridge_routes(
                 def _store_raw() -> tuple[str, str, bool]:
                     digest_preview = hashlib.sha256(body).hexdigest()
                     was_cached = store.peek_blob(digest_preview)
-                    sha256, input_path = store.put_raw_blob(body, fmt, width, height, expected_sha)
+                    sha256, input_path = store.put_raw_blob(
+                        body, fmt, width, height, expected_sha, precomputed_sha256=digest_preview
+                    )
                     return sha256, input_path, was_cached
 
                 sha256, input_path, was_cached = await run_limited(_store_raw)
@@ -308,7 +316,9 @@ def register_ps_bridge_routes(
                 def _store_encoded() -> tuple[str, str, bool]:
                     digest_preview = hashlib.sha256(body).hexdigest()
                     was_cached = store.peek_blob(digest_preview)
-                    sha256, input_path = store.put_encoded_blob(body, expected_sha)
+                    sha256, input_path = store.put_encoded_blob(
+                        body, expected_sha, precomputed_sha256=digest_preview
+                    )
                     return sha256, input_path, was_cached
 
                 sha256, input_path, was_cached = await run_limited(_store_encoded)

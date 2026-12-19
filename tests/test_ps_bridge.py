@@ -871,6 +871,37 @@ class TestPsBridgeRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(opts[0], "sub/krea2_turbo_fp8_e4m3fn.safetensors")
         self.assertEqual(len(opts), 3)
 
+        # Architecture guard: pure qwen_3_4b must rank qwen_3_4b.safetensors above qwen3vl_4b_int8_convrot.safetensors
+        ranked_qwen = preflight_mod.run_preflight(
+            {
+                "nodeClasses": ["CLIPLoader"],
+                "modelRefs": [
+                    {
+                        "classType": "CLIPLoader",
+                        "field": "clip_name",
+                        "value": "qwen_3_4b_fp8_mixed.safetensors",
+                    }
+                ],
+            },
+            object_info_provider={
+                "CLIPLoader": {
+                    "input": {
+                        "required": {
+                            "clip_name": [
+                                [
+                                    "qwen3vl_4b_int8_convrot.safetensors",
+                                    "qwen_3_8b_fp8mixed.safetensors",
+                                    "qwen_3_4b.safetensors",
+                                ]
+                            ]
+                        }
+                    }
+                }
+            },
+        )
+        qwen_opts = ranked_qwen["missingModels"][0]["availableOptions"]
+        self.assertEqual(qwen_opts[0], "qwen_3_4b.safetensors")
+
     async def test_output_route_png_and_raw_and_errors(self):
         temp_img = self.temp_dir / "preview.png"
         Image.new("RGBA", (3, 2), (11, 22, 33, 240)).save(temp_img, format="PNG")

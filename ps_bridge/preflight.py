@@ -9,7 +9,11 @@ from typing import Any
 from ..image.vram_budget import estimate_prompt_vram_budget
 
 _MODEL_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_ALPHA_NUM_SPLIT_RE = re.compile(r"[a-z]+|\d+")
+_DOTTED_VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
+_PARAM_SCALE_RE = re.compile(r"^\d+b$")
 _GENERIC_MODEL_TOKENS = frozenset({"safetensors", "ckpt", "pt", "pth", "bin", "gguf", "onnx", "model"})
+_ARCH_GUARD_TOKENS = frozenset({"vl", "small", "layered", "lora", "vae", "magic", "audio", "video"})
 _MAX_AVAILABLE_OPTIONS = 50
 
 
@@ -129,7 +133,26 @@ def _basename(path_value: str) -> str:
 
 def _model_tokens(path_value: str) -> list[str]:
     base = _basename(path_value).lower()
-    return [tok for tok in _MODEL_TOKEN_RE.findall(base) if tok not in _GENERIC_MODEL_TOKENS]
+    stem = base.rsplit(".", 1)[0] if "." in base else base
+    tokens: list[str] = []
+    seen: set[str] = set()
+
+    def _add(tok: str) -> None:
+        if tok and tok not in _GENERIC_MODEL_TOKENS and tok not in seen:
+            seen.add(tok)
+            tokens.append(tok)
+
+    for ver in _DOTTED_VERSION_RE.findall(stem):
+        _add(ver)
+    for tok in _MODEL_TOKEN_RE.findall(stem):
+        _add(tok)
+        parts = _ALPHA_NUM_SPLIT_RE.findall(tok)
+        if len(parts) > 1:
+            for p in parts:
+                _add(p)
+            for idx in range(len(parts) - 1):
+                _add(parts[idx] + parts[idx + 1])
+    return tokens
 
 
 def _rank_model_options(
@@ -137,11 +160,13 @@ def _rank_model_options(
     options: list[str],
     limit: int = _MAX_AVAILABLE_OPTIONS,
 ) -> list[str]:
-    """Sort available loader options by token similarity to `requested` for UI re-binding."""
+    """Sort available loader options by architecture-safe token similarity to `requested`."""
     req_tokens = _model_tokens(requested)
     req_set = set(req_tokens)
     lead_token = req_tokens[0] if req_tokens else ""
     req_ext = _basename(requested).lower().rsplit(".", 1)[-1] if "." in _basename(requested) else ""
+    req_scales = {t for t in req_set if _PARAM_SCALE_RE.match(t)}
+    req_guards = req_set & _ARCH_GUARD_TOKENS
 
     deduped = list(dict.fromkeys(opt for opt in options if isinstance(opt, str) and opt))
 
@@ -152,6 +177,13 @@ def _rank_model_options(
         score = overlap * 10
         if lead_token and lead_token in opt_set:
             score += 20
+        # Heavily penalize cross-architecture traps (e.g. qwen3vl vs qwen_3_4b, 4b vs 8b, flux2-vae vs flux2-vae_small).
+        opt_guards = opt_set & _ARCH_GUARD_TOKENS
+        if req_guards != opt_guards:
+            score -= 60 * len(req_guards ^ opt_guards)
+        opt_scales = {t for t in opt_set if _PARAM_SCALE_RE.match(t)}
+        if req_scales and opt_scales and req_scales != opt_scales:
+            score -= 80
         opt_base = _basename(opt).lower()
         opt_ext = opt_base.rsplit(".", 1)[-1] if "." in opt_base else ""
         if req_ext and opt_ext == req_ext:
