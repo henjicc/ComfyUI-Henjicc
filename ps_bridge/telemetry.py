@@ -29,6 +29,7 @@ _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _VENDOR_NVIDIA = 0x10DE
 _VENDOR_AMD = 0x1002
 _VENDOR_INTEL = 0x8086
+_VENDOR_APPLE = 0x106B
 
 
 def _clean_gpu_name(raw: Any) -> str | None:
@@ -59,8 +60,12 @@ def infer_gpu_vendor_id(device: Any = None, gpu_name: str | None = None) -> int 
         return _VENDOR_AMD
     if any(tok in lower for tok in ("intel", "arc", "iris", "uhd")):
         return _VENDOR_INTEL
+    if "apple" in lower or lower in ("mps", "metal"):
+        return _VENDOR_APPLE
 
     dev_type = getattr(device, "type", None)
+    if dev_type == "mps":
+        return _VENDOR_APPLE
     if dev_type == "cuda":
         try:
             import torch
@@ -856,12 +861,49 @@ def _sample_pdh_gpu(luid_tag: str) -> dict[str, int] | None:
 
 _PHYSICAL_RAM_LOCK = threading.Lock()
 _PHYSICAL_RAM_CACHE: int | None = None
+_DARWIN_CHIP_LOCK = threading.Lock()
+_DARWIN_CHIP_NAME_CACHE: str | None = None
+_DARWIN_CHIP_PROBED: bool = False
+
+
+def _get_darwin_apple_chip_name() -> str | None:
+    """Read Apple Silicon / macOS CPU/SoC brand string via sysctlbyname (cached, zero-dep)."""
+    global _DARWIN_CHIP_NAME_CACHE, _DARWIN_CHIP_PROBED
+    if sys.platform != "darwin":
+        return None
+    if _DARWIN_CHIP_PROBED:
+        return _DARWIN_CHIP_NAME_CACHE
+    with _DARWIN_CHIP_LOCK:
+        if _DARWIN_CHIP_PROBED:
+            return _DARWIN_CHIP_NAME_CACHE
+        name: str | None = None
+        try:
+            libc = ctypes.CDLL("libSystem.B.dylib")
+            fn = libc.sysctlbyname
+            fn.argtypes = [
+                ctypes.c_char_p,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_size_t),
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+            ]
+            fn.restype = ctypes.c_int
+            size = ctypes.c_size_t(0)
+            if fn(b"machdep.cpu.brand_string", None, ctypes.byref(size), None, 0) == 0 and 0 < size.value < 512:
+                buf = ctypes.create_string_buffer(size.value)
+                if fn(b"machdep.cpu.brand_string", buf, ctypes.byref(size), None, 0) == 0:
+                    name = _clean_gpu_name(buf.value)
+        except Exception:
+            name = None
+        _DARWIN_CHIP_NAME_CACHE = name
+        _DARWIN_CHIP_PROBED = True
+        return _DARWIN_CHIP_NAME_CACHE
 
 
 def _get_physical_ram_total_bytes() -> int:
-    """Query Windows physically installed RAM via GetPhysicallyInstalledSystemMemory (cached)."""
+    """Query host physically installed RAM via Win32 or macOS sysctlbyname (cached)."""
     global _PHYSICAL_RAM_CACHE
-    if sys.platform != "win32":
+    if sys.platform not in ("win32", "darwin"):
         return 0
     if _PHYSICAL_RAM_CACHE is not None:
         return _PHYSICAL_RAM_CACHE
@@ -869,16 +911,35 @@ def _get_physical_ram_total_bytes() -> int:
         if _PHYSICAL_RAM_CACHE is not None:
             return _PHYSICAL_RAM_CACHE
         total_bytes = 0
-        try:
-            kernel32 = ctypes.WinDLL("kernel32.dll")
-            fn = kernel32.GetPhysicallyInstalledSystemMemory
-            fn.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
-            fn.restype = ctypes.c_int
-            kb = ctypes.c_uint64(0)
-            if fn(ctypes.byref(kb)) and kb.value > 0:
-                total_bytes = int(kb.value) * 1024
-        except Exception:
-            total_bytes = 0
+        if sys.platform == "win32":
+            try:
+                kernel32 = ctypes.WinDLL("kernel32.dll")
+                fn = kernel32.GetPhysicallyInstalledSystemMemory
+                fn.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
+                fn.restype = ctypes.c_int
+                kb = ctypes.c_uint64(0)
+                if fn(ctypes.byref(kb)) and kb.value > 0:
+                    total_bytes = int(kb.value) * 1024
+            except Exception:
+                total_bytes = 0
+        elif sys.platform == "darwin":
+            try:
+                libc = ctypes.CDLL("libSystem.B.dylib")
+                fn = libc.sysctlbyname
+                fn.argtypes = [
+                    ctypes.c_char_p,
+                    ctypes.c_void_p,
+                    ctypes.POINTER(ctypes.c_size_t),
+                    ctypes.c_void_p,
+                    ctypes.c_size_t,
+                ]
+                fn.restype = ctypes.c_int
+                memsize = ctypes.c_uint64(0)
+                size = ctypes.c_size_t(ctypes.sizeof(memsize))
+                if fn(b"hw.memsize", ctypes.byref(memsize), ctypes.byref(size), None, 0) == 0 and memsize.value > 0:
+                    total_bytes = int(memsize.value)
+            except Exception:
+                total_bytes = 0
         _PHYSICAL_RAM_CACHE = total_bytes
         return _PHYSICAL_RAM_CACHE
 
@@ -959,24 +1020,71 @@ def _probe_torch_device_info() -> dict[str, Any]:
                 info["is_integrated"] = bool(getattr(props, "is_integrated", False))
             except Exception:
                 pass
+        elif info.get("device_type") is None:
+            mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
+            if mps_backend is not None and callable(getattr(mps_backend, "is_available", None)) and mps_backend.is_available():
+                info["device_type"] = "mps"
     except Exception:
         pass
+
+    # On Apple Silicon (macOS MPS), torch/ComfyUI typically reports generic "mps";
+    # enrich with the actual Apple SoC name (e.g. "Apple M4") via sysctlbyname.
+    if info.get("device_type") == "mps":
+        cur_name = str(info.get("gpu_name") or "").strip().lower()
+        if not cur_name or cur_name in ("mps", "mps:0", "metal"):
+            chip_name = _get_darwin_apple_chip_name()
+            if chip_name:
+                info["gpu_name"] = chip_name
 
     return info
 
 
+def _probe_mps_torch_memory() -> tuple[int, int]:
+    """Fallback memory probe for PyTorch MPS on Apple Silicon."""
+    try:
+        import torch
+
+        mps = getattr(torch, "mps", None)
+        if mps is None:
+            return 0, 0
+        total = 0
+        if callable(getattr(mps, "recommended_max_memory", None)):
+            total = max(0, int(mps.recommended_max_memory()))
+        used = 0
+        if callable(getattr(mps, "driver_allocated_memory", None)):
+            used = max(0, int(mps.driver_allocated_memory()))
+        elif callable(getattr(mps, "current_allocated_memory", None)):
+            used = max(0, int(mps.current_allocated_memory()))
+        if total > 0:
+            return total, min(total, used)
+        return 0, used
+    except Exception:
+        return 0, 0
+
+
 def _probe_torch_vram(device: Any = None) -> tuple[int, int]:
-    """Query (total_bytes, used_bytes) from comfy.model_management."""
+    """Query (total_bytes, used_bytes) from comfy.model_management (with MPS fallback)."""
+    dev_type = getattr(device, "type", None)
     try:
         import comfy.model_management as mm
 
         dev = device if device is not None else mm.get_torch_device()
+        dev_type = getattr(dev, "type", None)
         total = max(0, int(mm.get_total_memory(dev)))
         free = max(0, int(mm.get_free_memory(dev)))
         if total > 0:
-            return total, max(0, total - free)
+            used = max(0, min(total, total - free))
+            if dev_type == "mps" and used == 0:
+                _, mps_used = _probe_mps_torch_memory()
+                if mps_used > 0:
+                    used = min(total, mps_used)
+            return total, used
     except Exception:
         pass
+    if dev_type == "mps":
+        mps_total, mps_used = _probe_mps_torch_memory()
+        if mps_total > 0:
+            return mps_total, mps_used
     return 0, 0
 
 
@@ -1089,6 +1197,9 @@ def collect_system_telemetry(server: Any = None) -> dict[str, Any]:
     physical_ram_total = _get_physical_ram_total_bytes()
     if physical_ram_total > 0:
         result["physicalRamTotalBytes"] = int(physical_ram_total)
+        if ram_total_bytes <= 0:
+            ram_total_bytes = int(physical_ram_total)
+            result["ramTotalBytes"] = ram_total_bytes
 
     result["unifiedMemory"] = detect_unified_memory(
         device_type=torch_info.get("device_type"),

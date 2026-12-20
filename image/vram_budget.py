@@ -94,12 +94,13 @@ def _detect_dxgi_dedicated_vram(
     return 0
 
 
-def detect_vram_info() -> dict[str, int]:
-    """Detect GPU total VRAM, ComfyUI reserved VRAM, and host RAM without raising."""
+def detect_vram_info() -> dict[str, Any]:
+    """Detect GPU total VRAM, ComfyUI reserved VRAM, host RAM, and shared unified memory."""
     total_vram = 0
     reserved_vram = 0
     total_ram = 0
     dev = None
+    dev_type: str | None = None
     is_cpu = False
     preferred_name: str | None = None
 
@@ -107,7 +108,8 @@ def detect_vram_info() -> dict[str, int]:
         import comfy.model_management as mm
 
         dev = mm.get_torch_device()
-        is_cpu = getattr(dev, "type", None) == "cpu"
+        dev_type = getattr(dev, "type", None)
+        is_cpu = dev_type == "cpu"
         total_vram = max(0, int(mm.get_total_memory(dev)))
         extra_reserved = getattr(mm, "EXTRA_RESERVED_VRAM", 0)
         if isinstance(extra_reserved, (int, float)) and extra_reserved > 0:
@@ -124,6 +126,7 @@ def detect_vram_info() -> dict[str, int]:
     # On Windows (especially unified-memory WDDM devices), torch.cuda.mem_get_info includes
     # WDDM shared system memory. Prefer DXGI DedicatedVideoMemory so vram_gib + usable_ram_gib
     # does not double-count the shared pool.
+    dxgi_dedicated = 0
     if not is_cpu:
         dxgi_dedicated = _detect_dxgi_dedicated_vram(
             device=dev,
@@ -131,6 +134,16 @@ def detect_vram_info() -> dict[str, int]:
         )
         if dxgi_dedicated > 0:
             total_vram = dxgi_dedicated
+
+    if total_vram <= 0 and dev_type == "mps":
+        try:
+            import torch
+
+            mps = getattr(torch, "mps", None)
+            if mps is not None and callable(getattr(mps, "recommended_max_memory", None)):
+                total_vram = max(0, int(mps.recommended_max_memory()))
+        except Exception:
+            pass
 
     if total_vram <= 0:
         try:
@@ -151,10 +164,26 @@ def detect_vram_info() -> dict[str, int]:
     except Exception:
         pass
 
+    if total_ram <= 0:
+        try:
+            from ..ps_bridge.telemetry import _get_physical_ram_total_bytes
+
+            total_ram = max(0, int(_get_physical_ram_total_bytes()))
+        except Exception:
+            pass
+
+    if total_vram <= 0 and dev_type == "mps" and total_ram > 0:
+        total_vram = int(total_ram * 0.67)
+
+    # Apple Silicon MPS shares a single unified memory pool with host RAM (vramTotalBytes
+    # is a recommended slice of ramTotalBytes, not a separate discrete/carved-out bank).
+    unified_memory = isinstance(dev_type, str) and dev_type.lower() == "mps"
+
     return {
         "vramTotalBytes": total_vram,
         "vramReservedBytes": reserved_vram,
         "ramTotalBytes": total_ram,
+        "unifiedMemory": unified_memory,
     }
 
 
@@ -354,6 +383,7 @@ def compute_vram_resolution_budget(
     vram_total_bytes: int,
     vram_reserved_bytes: int = 0,
     ram_total_bytes: int = 0,
+    unified_memory: bool = False,
     unet_bytes: int = 0,
     clip_bytes: int = 0,
     uses_cfg: bool = False,
@@ -387,6 +417,7 @@ def compute_vram_resolution_budget(
             "vramTotalBytes": 0,
             "vramReservedBytes": max(0, int(vram_reserved_bytes or 0)),
             "ramTotalBytes": max(0, int(ram_total_bytes or 0)),
+            "unifiedMemory": bool(unified_memory),
             "unetBytes": max(0, int(unet_bytes or 0)),
             "clipBytes": max(0, int(clip_bytes or 0)),
             "usesCfg": bool(uses_cfg),
@@ -401,9 +432,15 @@ def compute_vram_resolution_budget(
     ram_gib = (float(ram_total_bytes) / _GIB) if ram_total_bytes and ram_total_bytes > 0 else _DEFAULT_RAM_GIB
 
     # 1. Total memory pool check (VRAM + usable host RAM for ComfyUI async weight offloading).
-    # Only dampens when weights risk spilling past RAM onto disk pagefile.
-    usable_ram_gib = max(0.0, ram_gib * 0.65 - 4.0)
-    total_pool_gib = vram_gib + usable_ram_gib
+    # On shared unified-memory platforms (Apple Silicon MPS) where GPU memory is a slice of
+    # host RAM rather than a separate bank, NEVER add vram_gib + usable_ram_gib (would
+    # double-count physical RAM and underestimate swap/OOM risk).
+    if unified_memory and ram_total_bytes and ram_total_bytes > 0 and vram_total_bytes <= ram_total_bytes:
+        os_reserve_gib = min(6.0, max(3.5, ram_gib * 0.20))
+        total_pool_gib = max(2.0, min(ram_gib - os_reserve_gib, max(vram_gib, ram_gib * 0.75)))
+    else:
+        usable_ram_gib = max(0.0, ram_gib * 0.65 - 4.0)
+        total_pool_gib = vram_gib + usable_ram_gib
     total_weights_bytes = max(0, int(unet_bytes or 0)) + max(0, int(clip_bytes or 0))
     weights_gib = (float(total_weights_bytes) / _GIB) if total_weights_bytes > 0 else _DEFAULT_WEIGHTS_GIB
 
@@ -442,6 +479,7 @@ def compute_vram_resolution_budget(
         "vramTotalBytes": int(vram_total_bytes),
         "vramReservedBytes": int(max(0, vram_reserved_bytes or 0)),
         "ramTotalBytes": int(max(0, ram_total_bytes or 0)),
+        "unifiedMemory": bool(unified_memory),
         "unetBytes": int(max(0, unet_bytes or 0)),
         "clipBytes": int(max(0, clip_bytes or 0)),
         "usesCfg": bool(uses_cfg),
@@ -460,7 +498,7 @@ def estimate_prompt_vram_budget(
     node_classes: list[str] | None = None,
     hints: Mapping[str, Any] | None = None,
     hard_max_mp: float | None = None,
-    vram_info: Mapping[str, int] | None = None,
+    vram_info: Mapping[str, Any] | None = None,
     file_size_resolver: Callable[[str, str, str], int] | None = None,
 ) -> dict[str, Any]:
     """Convenience entry combining live VRAM/RAM detection, disk model sizes, and safety ceiling."""
@@ -476,6 +514,7 @@ def estimate_prompt_vram_budget(
         vram_total_bytes=int(hw.get("vramTotalBytes", 0) or 0),
         vram_reserved_bytes=int(hw.get("vramReservedBytes", 0) or 0),
         ram_total_bytes=int(hw.get("ramTotalBytes", 0) or 0),
+        unified_memory=bool(hw.get("unifiedMemory", False)),
         unet_bytes=fp["unetBytes"],
         clip_bytes=fp["clipBytes"],
         uses_cfg=fp["usesCfg"],

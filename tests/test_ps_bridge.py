@@ -1539,6 +1539,82 @@ class TestTelemetryAndUnifiedMemory(unittest.TestCase):
         self.assertNotIn("vramDedicatedTotalBytes", fallback)
         self.assertNotIn("physicalRamTotalBytes", fallback)
 
+    def test_apple_silicon_mps_telemetry_and_unified_vram_budget(self):
+        gib = 1024 ** 3
+        fake_mm = SimpleNamespace(
+            get_torch_device=lambda: SimpleNamespace(type="mps"),
+            get_total_memory=lambda _dev: int(10.67 * gib),
+            get_free_memory=lambda _dev: int(10.67 * gib),
+            get_torch_device_name=lambda _dev: "mps",
+            EXTRA_RESERVED_VRAM=0,
+        )
+        fake_torch = SimpleNamespace(
+            cuda=SimpleNamespace(is_available=lambda: False),
+            backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: True)),
+            mps=SimpleNamespace(
+                recommended_max_memory=lambda: int(10.67 * gib),
+                driver_allocated_memory=lambda: int(2.5 * gib),
+            ),
+        )
+        fake_comfy = SimpleNamespace(model_management=fake_mm)
+        fake_psutil = SimpleNamespace(
+            virtual_memory=lambda: SimpleNamespace(total=16 * gib, available=9 * gib),
+            cpu_percent=lambda interval=None: 15.0,
+        )
+
+        with (
+            mock.patch.dict(
+                sys.modules,
+                {
+                    "comfy": fake_comfy,
+                    "comfy.model_management": fake_mm,
+                    "torch": fake_torch,
+                    "psutil": fake_psutil,
+                },
+            ),
+            mock.patch.object(telemetry_mod, "_get_darwin_apple_chip_name", return_value="Apple M4"),
+        ):
+            dev_info = telemetry_mod._probe_torch_device_info()
+            self.assertEqual(dev_info["device_type"], "mps")
+            self.assertEqual(dev_info["gpu_name"], "Apple M4")
+            self.assertEqual(
+                telemetry_mod.infer_gpu_vendor_id(dev_info["device"], dev_info["gpu_name"]),
+                telemetry_mod._VENDOR_APPLE,
+            )
+
+            # _probe_torch_vram falls back to torch.mps.driver_allocated_memory when mm reports free==total.
+            v_total, v_used = telemetry_mod._probe_torch_vram(dev_info["device"])
+            self.assertEqual(v_total, int(10.67 * gib))
+            self.assertEqual(v_used, int(2.5 * gib))
+
+            vram_info = vram_budget_mod.detect_vram_info()
+            self.assertTrue(vram_info["unifiedMemory"])
+            self.assertEqual(vram_info["vramTotalBytes"], int(10.67 * gib))
+            self.assertEqual(vram_info["ramTotalBytes"], 16 * gib)
+
+        # Unified memory budget must NOT double-count 10.67 GiB MPS + 16 GiB RAM as 17+ GiB.
+        discrete_same_nums = vram_budget_mod.compute_vram_resolution_budget(
+            vram_total_bytes=int(10.67 * gib),
+            ram_total_bytes=16 * gib,
+            unified_memory=False,
+            unet_bytes=14 * gib,
+            uses_tiled_vae=True,
+        )
+        mps_unified_16g = vram_budget_mod.compute_vram_resolution_budget(
+            vram_total_bytes=int(10.67 * gib),
+            ram_total_bytes=16 * gib,
+            unified_memory=True,
+            unet_bytes=14 * gib,
+            uses_tiled_vae=True,
+        )
+        self.assertTrue(mps_unified_16g["unifiedMemory"])
+        self.assertLess(mps_unified_16g["safeMegapixels"], discrete_same_nums["safeMegapixels"])
+
+        # Live macOS host sysctl checks (runs cleanly without mocking on Darwin).
+        if sys.platform == "darwin":
+            self.assertGreater(telemetry_mod._get_physical_ram_total_bytes(), 0)
+            self.assertTrue(bool(telemetry_mod._get_darwin_apple_chip_name()))
+
 
 if __name__ == "__main__":
     unittest.main()
