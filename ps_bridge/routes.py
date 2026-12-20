@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping
+import contextlib
 from functools import lru_cache, wraps
 import hashlib
+import heapq
 import json
 import logging
 import pathlib
@@ -27,6 +29,7 @@ from .protocol import (
     MAX_WORKFLOW_BYTES,
     PREFIX,
     PROTOCOL_VERSION,
+    validate_prompt_id,
     validate_sha256,
     validate_workflow_id,
 )
@@ -38,6 +41,132 @@ log = logging.getLogger(__name__)
 
 ENCODED_CONTENT_TYPES = frozenset({"image/png", "image/webp", "image/jpeg"})
 OUTPUT_FOLDER_TYPES = frozenset({"temp", "output", "input"})
+_HOST_JOB_CANCEL_ROUTE_RE = re.compile(r"^(/api)?/jobs/\{[^/]+\}/cancel$")
+
+
+def _is_host_job_cancel_route(method: Any, path: Any) -> bool:
+    if not isinstance(method, str) or not isinstance(path, str):
+        return False
+    return method.upper() in {"POST", "*"} and bool(_HOST_JOB_CANCEL_ROUTE_RE.fullmatch(path))
+
+
+def _detect_host_jobs_api(server: Any, request: web.BaseRequest | None = None) -> bool:
+    """Detect whether the host ComfyUI exposes POST /api/jobs/{job_id}/cancel."""
+    routes = getattr(server, "routes", None)
+    if routes is not None:
+        try:
+            for route in routes:
+                if isinstance(route, web.RouteDef) and _is_host_job_cancel_route(
+                    route.method, route.path
+                ):
+                    return True
+        except TypeError:
+            pass
+
+    seen_apps: set[int] = set()
+    for candidate_app in (
+        getattr(server, "app", None),
+        getattr(request, "app", None) if request is not None else None,
+    ):
+        if candidate_app is None or id(candidate_app) in seen_apps:
+            continue
+        seen_apps.add(id(candidate_app))
+        router = getattr(candidate_app, "router", None)
+        routes_fn = getattr(router, "routes", None)
+        if not callable(routes_fn):
+            continue
+        try:
+            for route in routes_fn():
+                resource = getattr(route, "resource", None)
+                canonical = getattr(resource, "canonical", None) if resource is not None else None
+                if _is_host_job_cancel_route(getattr(route, "method", None), canonical):
+                    return True
+        except TypeError:
+            continue
+
+    return False
+
+
+def _extract_queue_prompt_id(item: Any) -> str | None:
+    if isinstance(item, (tuple, list)) and len(item) > 1 and isinstance(item[1], str):
+        return item[1]
+    return None
+
+
+def _delete_pending_prompt(prompt_queue: Any, prompt_id: str) -> bool:
+    delete_queue_item = getattr(prompt_queue, "delete_queue_item", None)
+    if callable(delete_queue_item):
+        return bool(
+            delete_queue_item(lambda item: _extract_queue_prompt_id(item) == prompt_id)
+        )
+
+    queue = getattr(prompt_queue, "queue", None)
+    if not isinstance(queue, list):
+        return False
+
+    mutex = getattr(prompt_queue, "mutex", None)
+    with mutex if mutex is not None else contextlib.nullcontext():
+        for idx, item in enumerate(queue):
+            if _extract_queue_prompt_id(item) == prompt_id:
+                queue.pop(idx)
+                heapq.heapify(queue)
+                queue_server = getattr(prompt_queue, "server", None)
+                queue_updated = getattr(queue_server, "queue_updated", None)
+                if callable(queue_updated):
+                    queue_updated()
+                return True
+    return False
+
+
+def _signal_running_interrupt(prompt_queue: Any, prompt_id: str) -> None:
+    interrupt_prompt = getattr(prompt_queue, "interrupt_prompt", None)
+    if callable(interrupt_prompt):
+        interrupt_prompt(prompt_id)
+        return
+    import nodes
+
+    nodes.interrupt_processing()
+
+
+def _interrupt_running_prompt(prompt_queue: Any, prompt_id: str) -> bool:
+    interrupt_if_running = getattr(prompt_queue, "interrupt_if_running", None)
+    if callable(interrupt_if_running):
+        return bool(interrupt_if_running(prompt_id))
+
+    currently_running = getattr(prompt_queue, "currently_running", None)
+    if currently_running is None:
+        return False
+
+    mutex = getattr(prompt_queue, "mutex", None)
+    with mutex if mutex is not None else contextlib.nullcontext():
+        running_items = (
+            currently_running.values()
+            if isinstance(currently_running, Mapping)
+            else currently_running
+        )
+        for item in running_items:
+            if _extract_queue_prompt_id(item) == prompt_id:
+                _signal_running_interrupt(prompt_queue, prompt_id)
+                return True
+    return False
+
+
+def cancel_prompt_job(server: Any, prompt_id: str) -> dict[str, Any]:
+    """Atomically cancel a specific prompt without interrupting unrelated running jobs."""
+    validated_id = validate_prompt_id(prompt_id)
+    prompt_queue = getattr(server, "prompt_queue", None)
+    if prompt_queue is None:
+        return {"cancelled": False, "state": "not_found", "promptId": validated_id}
+
+    # Dequeue pending first so a pending -> running transition between steps is
+    # still caught by the running check below without a missed-cancel window.
+    if _delete_pending_prompt(prompt_queue, validated_id):
+        return {"cancelled": True, "state": "pending", "promptId": validated_id}
+
+    if _interrupt_running_prompt(prompt_queue, validated_id):
+        return {"cancelled": True, "state": "running", "promptId": validated_id}
+
+    return {"cancelled": False, "state": "not_found", "promptId": validated_id}
 
 
 def _detect_comfyui_version() -> str:
@@ -256,11 +385,19 @@ def register_ps_bridge_routes(
                 "preflight": True,
                 "rawOutputTransfer": True,
                 "svgOutput": True,
-                "jobsApi": True,
+                "jobsApi": _detect_host_jobs_api(server, request),
+                "jobCancel": True,
                 "telemetry": True,
             },
             headers={"Cache-Control": "no-store"},
         )
+
+    @server.routes.post(PREFIX + "/jobs/{prompt_id}/cancel")
+    @endpoint()
+    async def cancel_job(request: web.BaseRequest) -> web.Response:
+        prompt_id = request.match_info.get("prompt_id", "")
+        result = cancel_prompt_job(server, prompt_id)
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
 
     @server.routes.get(PREFIX + "/telemetry")
     @endpoint()

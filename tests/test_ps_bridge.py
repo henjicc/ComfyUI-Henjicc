@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest import mock
@@ -676,9 +677,215 @@ class TestPsBridgeRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data["preflight"])
         self.assertTrue(data["rawOutputTransfer"])
         self.assertTrue(data["svgOutput"])
-        self.assertTrue(data["jobsApi"])
+        self.assertFalse(data["jobsApi"])
+        self.assertTrue(data["jobCancel"])
         self.assertIsInstance(data["comfyuiVersion"], str)
         self.assertTrue(len(data["comfyuiVersion"]) > 0)
+
+        # Host with GET /api/jobs only (no cancel route) must still report jobsApi=False.
+        get_only_server = SimpleNamespace(
+            routes=web.RouteTableDef(),
+            user_manager=self.fake_server.user_manager,
+        )
+
+        @get_only_server.routes.get("/api/jobs")
+        async def _get_jobs(_request):
+            return web.json_response({"jobs": []})
+
+        routes_mod.register_ps_bridge_routes(
+            get_only_server,
+            input_dir_provider=lambda: str(self.input_dir),
+            dir_by_type_provider=lambda _t: str(self.temp_dir),
+        )
+        get_only_app = web.Application()
+        get_only_app.add_routes(get_only_server.routes)
+        async with TestClient(TestServer(get_only_app)) as get_only_client:
+            cap_get_only = await (await get_only_client.get("/henjicc/ps/capabilities")).json()
+            self.assertFalse(cap_get_only["jobsApi"])
+            self.assertTrue(cap_get_only["jobCancel"])
+
+        # Host exposing POST /api/jobs/{job_id}/cancel reports jobsApi=True.
+        modern_server = SimpleNamespace(
+            routes=web.RouteTableDef(),
+            user_manager=self.fake_server.user_manager,
+        )
+
+        @modern_server.routes.post("/api/jobs/{job_id}/cancel")
+        async def _host_cancel(_request):
+            return web.json_response({"cancelled": True})
+
+        routes_mod.register_ps_bridge_routes(
+            modern_server,
+            input_dir_provider=lambda: str(self.input_dir),
+            dir_by_type_provider=lambda _t: str(self.temp_dir),
+        )
+        modern_app = web.Application()
+        modern_app.add_routes(modern_server.routes)
+        async with TestClient(TestServer(modern_app)) as modern_client:
+            cap_modern = await (await modern_client.get("/henjicc/ps/capabilities")).json()
+            self.assertTrue(cap_modern["jobsApi"])
+            self.assertTrue(cap_modern["jobCancel"])
+
+    async def test_cancel_job_route_atomic_pending_running_not_found_and_validation(self):
+        class ModernFakeQueue:
+            def __init__(self):
+                self.mutex = threading.RLock()
+                self.queue = [
+                    (1, "pending-keep", {}, {}, []),
+                    (2, "pending-target", {}, {}, []),
+                ]
+                self.currently_running = {
+                    0: (0, "running-other", {}, {}, []),
+                }
+                self.interrupted_ids: list[str] = []
+
+            def delete_queue_item(self, predicate):
+                with self.mutex:
+                    for idx, item in enumerate(self.queue):
+                        if predicate(item):
+                            self.queue.pop(idx)
+                            return True
+                return False
+
+            def interrupt_if_running(self, prompt_id):
+                with self.mutex:
+                    for item in self.currently_running.values():
+                        if item[1] == prompt_id:
+                            self.interrupted_ids.append(prompt_id)
+                            return True
+                return False
+
+        modern_queue = ModernFakeQueue()
+        self.fake_server.prompt_queue = modern_queue
+
+        fake_nodes = ModuleType("nodes")
+        fake_nodes.interrupt_processing = mock.Mock()
+
+        with mock.patch.dict(sys.modules, {"nodes": fake_nodes}):
+            # 1. Cancel pending prompt: removes only that pending item and never interrupts running job.
+            r_pending = await self.client.post("/henjicc/ps/jobs/pending-target/cancel")
+            self.assertEqual(r_pending.status, 200)
+            self.assertEqual(r_pending.headers.get("Cache-Control"), "no-store")
+            self.assertEqual(
+                await r_pending.json(),
+                {"cancelled": True, "state": "pending", "promptId": "pending-target"},
+            )
+            self.assertEqual([item[1] for item in modern_queue.queue], ["pending-keep"])
+            self.assertEqual(modern_queue.interrupted_ids, [])
+            fake_nodes.interrupt_processing.assert_not_called()
+
+            # 2. Cancel unknown/already-finished prompt: idempotent not_found, never kills running job.
+            r_missing = await self.client.post("/henjicc/ps/jobs/finished-job-999/cancel")
+            self.assertEqual(r_missing.status, 200)
+            self.assertEqual(
+                await r_missing.json(),
+                {"cancelled": False, "state": "not_found", "promptId": "finished-job-999"},
+            )
+            self.assertEqual([item[1] for item in modern_queue.queue], ["pending-keep"])
+            self.assertEqual(modern_queue.interrupted_ids, [])
+            fake_nodes.interrupt_processing.assert_not_called()
+
+            # 3. Cancel currently running prompt: interrupts exact running prompt.
+            r_running = await self.client.post("/henjicc/ps/jobs/running-other/cancel")
+            self.assertEqual(r_running.status, 200)
+            self.assertEqual(
+                await r_running.json(),
+                {"cancelled": True, "state": "running", "promptId": "running-other"},
+            )
+            self.assertEqual(modern_queue.interrupted_ids, ["running-other"])
+
+            # 4. Legacy PromptQueue without interrupt_if_running falls back under mutex to nodes.interrupt_processing.
+            lock_held_during_interrupt: list[bool] = []
+
+            class TrackingLock:
+                def __init__(self):
+                    self._rlock = threading.RLock()
+                    self.depth = 0
+
+                def __enter__(self):
+                    self._rlock.acquire()
+                    self.depth += 1
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    self.depth -= 1
+                    self._rlock.release()
+
+            class LegacyFakeQueue:
+                def __init__(self):
+                    self.mutex = TrackingLock()
+                    self.queue = [(3, "legacy-pending", {}, {}, [])]
+                    self.currently_running = {0: (0, "legacy-running", {}, {}, [])}
+
+                def delete_queue_item(self, predicate):
+                    with self.mutex:
+                        for idx, item in enumerate(self.queue):
+                            if predicate(item):
+                                self.queue.pop(idx)
+                                return True
+                    return False
+
+            legacy_queue = LegacyFakeQueue()
+            self.fake_server.prompt_queue = legacy_queue
+
+            def _record_interrupt():
+                lock_held_during_interrupt.append(legacy_queue.mutex.depth > 0)
+
+            fake_nodes.interrupt_processing.side_effect = _record_interrupt
+
+            # Legacy pending cancel -> does not interrupt
+            r_leg_pending = await self.client.post("/henjicc/ps/jobs/legacy-pending/cancel")
+            self.assertEqual(r_leg_pending.status, 200)
+            self.assertEqual(
+                await r_leg_pending.json(),
+                {"cancelled": True, "state": "pending", "promptId": "legacy-pending"},
+            )
+            fake_nodes.interrupt_processing.assert_not_called()
+
+            # Legacy unknown cancel -> does not interrupt legacy-running
+            r_leg_miss = await self.client.post("/henjicc/ps/jobs/other-job/cancel")
+            self.assertEqual(r_leg_miss.status, 200)
+            self.assertEqual(
+                await r_leg_miss.json(),
+                {"cancelled": False, "state": "not_found", "promptId": "other-job"},
+            )
+            fake_nodes.interrupt_processing.assert_not_called()
+
+            # Legacy running cancel -> interrupts atomically while holding prompt_queue.mutex
+            r_leg_run = await self.client.post("/henjicc/ps/jobs/legacy-running/cancel")
+            self.assertEqual(r_leg_run.status, 200)
+            self.assertEqual(
+                await r_leg_run.json(),
+                {"cancelled": True, "state": "running", "promptId": "legacy-running"},
+            )
+            fake_nodes.interrupt_processing.assert_called_once_with()
+            self.assertEqual(lock_held_during_interrupt, [True])
+
+            # 5. Invalid prompt_id rejected with 400 (whitespace, separators, control chars, >128 chars)
+            for bad_segment in (
+                "%20",
+                "bad%2Fid",
+                "bad%5Cid",
+                "bad%0Aid",
+                "bad%00id",
+                "x" * 129,
+            ):
+                with self.subTest(bad_segment=bad_segment):
+                    r_bad = await self.client.post(f"/henjicc/ps/jobs/{bad_segment}/cancel")
+                    self.assertEqual(r_bad.status, 400)
+
+            # 6. Security middleware applies (CSRF / token enforcement)
+            r_csrf = await self.client.post(
+                "/henjicc/ps/jobs/legacy-running/cancel",
+                headers={"Sec-Fetch-Site": "cross-site"},
+            )
+            self.assertEqual(r_csrf.status, 403)
+            with mock.patch.dict(os.environ, {"HENJICC_PS_TOKEN": "bridge-secret"}):
+                r_unauth = await self.client.post(
+                    "/henjicc/ps/jobs/legacy-running/cancel",
+                    headers={"Authorization": "Bearer wrong"},
+                )
+                self.assertEqual(r_unauth.status, 401)
 
     async def test_blob_head_and_post_raw_and_png(self):
         raw_rgba = bytes([255, 128, 64, 255] * 4)  # 2x2 RGBA

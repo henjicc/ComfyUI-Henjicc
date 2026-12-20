@@ -23,6 +23,7 @@ MAX_WORKFLOW_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_EDGE = 16384
 MAX_IMAGE_PIXELS = 32 * 1024 * 1024
 MAX_WORKFLOW_COUNT = 200
+MAX_PROMPT_ID_LENGTH = 128
 
 RAW_FORMATS: dict[str, int] = {
     "raw-rgba8": 4,
@@ -100,6 +101,18 @@ def validate_sha256(digest: Any) -> str:
     if not SHA256_RE.fullmatch(lowered):
         raise ValueError("SHA-256 摘要格式无效")
     return lowered
+
+
+def validate_prompt_id(prompt_id: Any) -> str:
+    if not isinstance(prompt_id, str) or not prompt_id or not prompt_id.strip():
+        raise ValueError("任务 prompt_id 不能为空")
+    if len(prompt_id) > MAX_PROMPT_ID_LENGTH:
+        raise ValueError(f"任务 prompt_id 长度不能超过 {MAX_PROMPT_ID_LENGTH}")
+    for ch in prompt_id:
+        code = ord(ch)
+        if ch in ("/", "\\") or code < 0x20 or 0x7F <= code <= 0x9F:
+            raise ValueError("任务 prompt_id 包含非法控制字符或路径分隔符")
+    return prompt_id
 
 
 def canonical_content_hash(prompt: dict[str, Any], binding: dict[str, Any]) -> str:
