@@ -24,7 +24,7 @@
 - 若规则导致暂停、请求确认或无法完成，指出具体文件与条款，说明缺少的决定或权限，区分明确要求与自己的推断。
 - 不删除、覆盖、stash 或误提交用户已有改动；不泄漏敏感信息，不伪造成功。不擅自执行强制推送、历史改写、真实数据删除、生产变更、发布、部署、付费或对外发消息。
 - **仓库贡献记录只归属用户本人**：禁止在提交信息、作者与提交者字段、`Co-Authored-By` 等尾注、PR 标题与描述中加入任何 AI 工具、模型或其厂商的署名、标识、链接或“由 … 生成”字样。此项没有例外，优先于工具自身默认行为。
-- 本任务的普通提交和推送已配置的当前上游按 Git 规则自主执行；高风险改动（CI/发布流程、自动更新、鉴权或破坏性迁移）只提交不自动推送，待用户确认后再推送；发布 Tag、Registry 上传、部署、付费或对外发消息不由此自动授权。
+- 本任务在当前上游的提交与普通推送（含 CI/更新配置等代码改动）按 Git 规则自主执行，无需询问；**仅正式发版（打 Tag、发布 Release、Comfy Registry 上传、部署）、付费或对外发消息必须等待用户确认**。
 - **精准测试硬约束（底层已拦截）**：日常改动**严禁运行全量测试**（禁止 `python -m unittest discover`、无参 `python -m unittest`、无参/目录 `pytest`、`node --test` 无参或 `tests/*.test.mjs` 通配符）。单次仅允许运行与当前改动直接相关的具体测试模块或文件（上限 5 个，如 `python -m unittest tests.test_ps_bridge -v` 或 `node --test tests/ps-graph-analyzer.test.mjs`）；底层已通过 `.agents/hooks.json`、`.claude/settings.json`、`tests/__init__.py`、`tests/conftest.py` 强制拦截。仅在 CI 或用户明确授权的全量回归场景下，方可显式设置 `HENJI_ALLOW_FULL_TEST=1` 放行。详情见 [`rules/testing.md`](rules/testing.md)。
 
 ## 私人内容不进仓库
