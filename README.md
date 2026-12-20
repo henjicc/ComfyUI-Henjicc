@@ -231,6 +231,8 @@ node --test tests/*.test.mjs
 
 分享工作流前检查提示词、素材名称和预设中是否含有不想公开的内容，不要上传账号凭据或私有素材。
 
-## 许可证
+## 许可证与关于
 
 本项目采用 [MIT 许可证](LICENSE)，允许使用、修改和商用，分发时需保留版权及许可声明。
+
+作者：**痕继痕迹 (henjicc)** · [个人主页](https://www.henjihenji.com/) · [哔哩哔哩](https://space.bilibili.com/39337803) · [GitHub](https://github.com/henjicc/ComfyUI-Henjicc)

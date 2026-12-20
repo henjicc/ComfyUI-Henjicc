@@ -2,6 +2,7 @@
 name = "comfyui-henjicc"
 version = "0.1.1"
 description = "Media input and library, reference images, resolution tools, local prompt assistants, MiniMax H3 adapters and audio mixing for ComfyUI."
+authors = [{ name = "痕继痕迹 (henjicc)" }]
 license = {file = "LICENSE"}
 requires-python = ">=3.10"
 dependencies = ["aiohttp", "av", "numpy", "Pillow"]
@@ -12,6 +13,8 @@ dependencies = ["aiohttp", "av", "numpy", "Pillow"]
 omni = ["transformers>=5", "soundfile", "librosa", "accelerate"]
 
 [project.urls]
+Homepage = "https://henjihenji.com/t/henji-ai-ps/#comfyui"
+Author = "https://www.henjihenji.com/"
 Repository = "https://github.com/henjicc/ComfyUI-Henjicc"
 Documentation = "https://github.com/henjicc/ComfyUI-Henjicc/blob/main/README.md"
 "Bug Tracker" = "https://github.com/henjicc/ComfyUI-Henjicc/issues"

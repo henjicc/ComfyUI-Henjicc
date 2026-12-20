@@ -88,6 +88,10 @@ const ENGLISH_MESSAGES = {
     "PS 选区": "PS Selection",
     "图层组": "Layer Stack",
     "SVG 矢量": "SVG Vector",
+    "痕继痕迹 (henjicc)": "henjicc",
+    "官网": "Website",
+    "GitHub": "GitHub",
+    "B站": "Bilibili",
 };
 
 const CATEGORY_LABELS = {
@@ -107,6 +111,12 @@ const OUTPUT_ROLE_LABELS = {
     layer_stack: "图层组",
     svg_vector: "SVG 矢量",
 };
+
+const FOOTER_LINKS = [
+    { label: "官网", href: "https://henjihenji.com/t/henji-ai-ps/#comfyui" },
+    { label: "GitHub", href: "https://github.com/henjicc/ComfyUI-Henjicc" },
+    { label: "B站", href: "https://space.bilibili.com/39337803" },
+];
 
 const BRAND_LOGO_PATH =
     "M140.0000,662.0101 L217.9899,740.0000 L535.1472,740.0000 L455.1472,660.0000 L251.1270,660.0000 L220.0000,628.8730 L220.0000,251.1270 L251.1270,220.0000 L455.1472,220.0000 L535.1472,140.0000 L217.9899,140.0000 L140.0000,217.9899 Z M160.0000,880.0000 L760.0000,880.0000 L680.0000,800.0000 L193.1371,800.0000 L80.0000,686.8629 L80.0000,193.1371 L193.1371,80.0000 L680.0000,80.0000 L760.0000,0.0000 L160.0000,0.0000 L0.0000,160.0000 L0.0000,720.0000 Z M620.0000,740.0000 L733.1371,740.0000 L433.1371,440.0000 L733.1371,140.0000 L620.0000,140.0000 L320.0000,440.0000 Z";
@@ -709,6 +719,27 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
         return section;
     };
 
+    const buildFooter = () => {
+        const footer = el("footer", "ps-footer");
+        footer.append(el("span", "ps-footer-author", t("痕继痕迹 (henjicc)")));
+
+        const links = el("div", "ps-footer-links");
+        FOOTER_LINKS.forEach((item, index) => {
+            if (index > 0) {
+                const sep = el("span", "ps-footer-sep", "·");
+                sep.setAttribute("aria-hidden", "true");
+                links.append(sep);
+            }
+            const anchor = el("a", "ps-footer-link", t(item.label));
+            anchor.setAttribute("href", item.href);
+            anchor.setAttribute("target", "_blank");
+            anchor.setAttribute("rel", "noopener noreferrer");
+            links.append(anchor);
+        });
+        footer.append(links);
+        return footer;
+    };
+
     const render = () => {
         if (disposed) return;
 
@@ -774,6 +805,7 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
         }
 
         fragment.append(buildWorkflowListSection());
+        fragment.append(buildFooter());
 
         root.replaceChildren(fragment);
 

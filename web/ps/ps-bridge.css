@@ -404,9 +404,54 @@
     background: color-mix(in srgb, var(--ps-danger) 14%, var(--ps-surface));
 }
 
+.henjicc-ps-panel .ps-footer {
+    margin-top: auto;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--ps-border);
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--ps-muted);
+}
+
+.henjicc-ps-panel .ps-footer-author {
+    min-width: 0;
+    white-space: nowrap;
+}
+
+.henjicc-ps-panel .ps-footer-links {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.henjicc-ps-panel .ps-footer-sep {
+    opacity: 0.6;
+    user-select: none;
+}
+
+.henjicc-ps-panel .ps-footer-link {
+    color: inherit;
+    text-decoration: none;
+    transition: color 120ms ease;
+}
+
+.henjicc-ps-panel .ps-footer-link:hover,
+.henjicc-ps-panel .ps-footer-link:focus-visible {
+    color: var(--ps-fg);
+    text-decoration: underline;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .henjicc-ps-panel button,
-    .henjicc-ps-panel .ps-collapse-toggle .ps-chevron {
+    .henjicc-ps-panel .ps-collapse-toggle .ps-chevron,
+    .henjicc-ps-panel .ps-footer-link {
         transition: none;
     }
 }

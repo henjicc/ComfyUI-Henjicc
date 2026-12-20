@@ -13,6 +13,7 @@ from .text.omni_nodes import HenjiccOmniPrompt
 from .text.visual_prompt_nodes import HenjiccVisualPrompt
 from .ps_bridge import HenjiccLayerInput, HenjiccOutput, register_ps_bridge_routes
 
+__author__ = "痕继痕迹 (henjicc)"
 WEB_DIRECTORY = "./web"
 
 

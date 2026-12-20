@@ -862,6 +862,13 @@ test("ps-bridge registers afterLoadGraph and panel updates immediately across co
             }
             return null;
         }
+        findAllByClass(cls, out = []) {
+            if (this.className.split(/\s+/).includes(cls)) out.push(this);
+            for (const c of this.children) {
+                c.findAllByClass?.(cls, out);
+            }
+            return out;
+        }
     }
 
     const prevDocument = globalThis.document;
@@ -890,10 +897,11 @@ test("ps-bridge registers afterLoadGraph and panel updates immediately across co
             },
         };
 
+        let activeLocale = "zh-CN";
         const mockApp = {
             graph: videoGraph,
             extensionManager: { workflow: { activeWorkflow: { instanceId: "tab-video", filename: "video.json" } } },
-            ui: { settings: { getSettingValue: () => "zh-CN", addEventListener() {}, removeEventListener() {} } },
+            ui: { settings: { getSettingValue: () => activeLocale, addEventListener() {}, removeEventListener() {} } },
             async graphToPrompt(g) {
                 return { output: g._prompt };
             },
@@ -933,6 +941,34 @@ test("ps-bridge registers afterLoadGraph and panel updates immediately across co
         await panel.refreshDraft();
         assert.ok(container.findByClass("ps-incompat-box"), "expected incompatible notice immediately after switching back");
         assert.equal(container.findByClass("ps-sync-btn"), null);
+
+        // 4. Footer renders author & external links in zh-CN and en locales
+        const zhFooter = container.findByClass("ps-footer");
+        assert.ok(zhFooter, "expected .ps-footer at bottom of sidebar panel");
+        assert.equal(zhFooter.findByClass("ps-footer-author")?.textContent, "痕继痕迹 (henjicc)");
+        const zhLinks = zhFooter.findAllByClass("ps-footer-link");
+        assert.deepEqual(
+            zhLinks.map(a => ({
+                text: a.textContent,
+                href: a.attributes.href,
+                target: a.attributes.target,
+                rel: a.attributes.rel,
+            })),
+            [
+                { text: "官网", href: "https://henjihenji.com/t/henji-ai-ps/#comfyui", target: "_blank", rel: "noopener noreferrer" },
+                { text: "GitHub", href: "https://github.com/henjicc/ComfyUI-Henjicc", target: "_blank", rel: "noopener noreferrer" },
+                { text: "B站", href: "https://space.bilibili.com/39337803", target: "_blank", rel: "noopener noreferrer" },
+            ],
+        );
+
+        activeLocale = "en";
+        panel.render();
+        const enFooter = container.findByClass("ps-footer");
+        assert.equal(enFooter.findByClass("ps-footer-author")?.textContent, "henjicc");
+        assert.deepEqual(
+            enFooter.findAllByClass("ps-footer-link").map(a => a.textContent),
+            ["Website", "GitHub", "Bilibili"],
+        );
 
         panel.dispose();
     } finally {
