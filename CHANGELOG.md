@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-20
+
+### 硬件遥测与统一内存显存监测
+
+- 升级 `/henjicc/ps/telemetry` 硬件遥测能力：支持零新增依赖通过 `ctypes` 直接加载系统驱动 `nvml.dll` / `libnvidia-ml.so.1`（优先复用已安装的 `pynvml`），并将显卡名称、显存、利用率与温度查询单项隔离，避免统一内存环境下 `NVML_ERROR_NOT_SUPPORTED` 连带丢弃显卡利用率与温度。
+- 新增 Windows 原生 DXGI（进程级缓存）与 PDH（持久非阻塞采样、`PdhAddEnglishCounterW` 兼容中文系统）遥测支持，按主显卡 LUID 过滤并汇总各引擎利用率，覆盖 ARM64 / AMD / Intel 及无 `pynvml` 环境。
+- 新增统一内存识别（结合 CUDA `is_integrated`、Apple Silicon `mps` 与 Windows 物理内存差值）及可选遥测字段（`unifiedMemory`、专用/共享显存、`physicalRamTotalBytes`、`telemetrySource`），并统一清洗 `gpuName` 前后缀。
+- 修正 `image/vram_budget.py` 的 `detect_vram_info()`：Windows 下优先采用 DXGI 专用显存上限，避免统一内存设备重复计入 WDDM 共享内存池。
+
 ## [0.1.2] - 2026-12-20
 
 ### Photoshop 双向桥接（Henji Bridge v1）

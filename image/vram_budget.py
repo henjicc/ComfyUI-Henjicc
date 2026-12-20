@@ -73,31 +73,74 @@ _FIELD_FOLDERS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _detect_dxgi_dedicated_vram(
+    *,
+    device: Any = None,
+    preferred_name: str | None = None,
+) -> int:
+    """Return Windows DXGI DedicatedVideoMemory bytes for the active GPU, or 0 if unavailable."""
+    try:
+        from ..ps_bridge.telemetry import get_primary_dxgi_adapter, infer_gpu_vendor_id
+
+        vendor_id = infer_gpu_vendor_id(device, preferred_name)
+        adapter = get_primary_dxgi_adapter(
+            preferred_name=preferred_name,
+            preferred_vendor_id=vendor_id,
+        )
+        if adapter is not None and adapter.dedicated_video_memory > 0:
+            return int(adapter.dedicated_video_memory)
+    except Exception:
+        pass
+    return 0
+
+
 def detect_vram_info() -> dict[str, int]:
     """Detect GPU total VRAM, ComfyUI reserved VRAM, and host RAM without raising."""
     total_vram = 0
     reserved_vram = 0
     total_ram = 0
+    dev = None
+    is_cpu = False
+    preferred_name: str | None = None
 
     try:
         import comfy.model_management as mm
 
         dev = mm.get_torch_device()
+        is_cpu = getattr(dev, "type", None) == "cpu"
         total_vram = max(0, int(mm.get_total_memory(dev)))
         extra_reserved = getattr(mm, "EXTRA_RESERVED_VRAM", 0)
         if isinstance(extra_reserved, (int, float)) and extra_reserved > 0:
             reserved_vram = int(extra_reserved)
+        try:
+            raw_name = mm.get_torch_device_name(dev)
+            if isinstance(raw_name, str) and raw_name.strip():
+                preferred_name = raw_name.strip()
+        except Exception:
+            pass
     except Exception:
         pass
 
+    # On Windows (especially unified-memory WDDM devices), torch.cuda.mem_get_info includes
+    # WDDM shared system memory. Prefer DXGI DedicatedVideoMemory so vram_gib + usable_ram_gib
+    # does not double-count the shared pool.
+    if not is_cpu:
+        dxgi_dedicated = _detect_dxgi_dedicated_vram(
+            device=dev,
+            preferred_name=preferred_name,
+        )
+        if dxgi_dedicated > 0:
+            total_vram = dxgi_dedicated
+
     if total_vram <= 0:
         try:
-            import pynvml
+            from ..ps_bridge.telemetry import _ensure_nvml
 
-            pynvml.nvmlInit()
-            handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-            mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
-            total_vram = max(0, int(mem.total))
+            nvml = _ensure_nvml()
+            if nvml is not None:
+                handle = nvml.nvmlDeviceGetHandleByIndex(0)
+                mem = nvml.nvmlDeviceGetMemoryInfo(handle)
+                total_vram = max(0, int(mem.total))
         except Exception:
             pass
 

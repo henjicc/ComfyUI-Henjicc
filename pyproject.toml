@@ -1,6 +1,6 @@
 [project]
 name = "comfyui-henjicc"
-version = "0.1.2"
+version = "0.1.3"
 description = "Media input and library, reference images, resolution tools, local prompt assistants, MiniMax H3 adapters and audio mixing for ComfyUI."
 authors = [{ name = "痕继痕迹 (henjicc)" }]
 license = {file = "LICENSE"}

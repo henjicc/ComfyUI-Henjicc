@@ -30,6 +30,8 @@ workflow_store_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.workflo
 preflight_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.preflight")
 routes_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.routes")
 svg_sanitize_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.svg_sanitize")
+telemetry_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.telemetry")
+vram_budget_mod = importlib.import_module(_PACKAGE_NAME + ".image.vram_budget")
 
 
 def _sample_workflow(
@@ -1157,6 +1159,385 @@ class TestSvgSanitizerSecurity(unittest.TestCase):
         self.assertNotIn("evil.example", text)
         self.assertIn('width="128"', text)
         self.assertIn('height="64"', text)
+
+
+class TestTelemetryAndUnifiedMemory(unittest.TestCase):
+    def test_clean_gpu_name_strips_torch_prefix_and_allocator_suffix(self):
+        self.assertEqual(
+            telemetry_mod._clean_gpu_name("cuda:0 NVIDIA GeForce RTX 4090 : cudaMallocAsync"),
+            "NVIDIA GeForce RTX 4090",
+        )
+        self.assertEqual(
+            telemetry_mod._clean_gpu_name("cuda:1 NVIDIA GB10 : native"),
+            "NVIDIA GB10",
+        )
+        self.assertEqual(
+            telemetry_mod._clean_gpu_name("cuda:0 NVIDIA GB10 : "),
+            "NVIDIA GB10",
+        )
+        self.assertEqual(
+            telemetry_mod._clean_gpu_name(b"NVIDIA RTX 5090\x00"),
+            "NVIDIA RTX 5090",
+        )
+        self.assertEqual(
+            telemetry_mod._clean_gpu_name("xpu:0 Intel(R) Arc(TM) A770"),
+            "Intel(R) Arc(TM) A770",
+        )
+        self.assertEqual(telemetry_mod._clean_gpu_name("mps"), "mps")
+        self.assertIsNone(telemetry_mod._clean_gpu_name("   "))
+        self.assertIsNone(telemetry_mod._clean_gpu_name(None))
+
+    def test_nvml_per_metric_isolation_and_ctypes_fallback(self):
+        class UmaFakeNvml:
+            NVML_TEMPERATURE_GPU = 0
+
+            def nvmlInit(self):
+                pass
+
+            def nvmlDeviceGetHandleByIndex(self, index):
+                return f"handle-{index}"
+
+            def nvmlDeviceGetName(self, _handle):
+                return b"NVIDIA GB10"
+
+            def nvmlDeviceGetMemoryInfo(self, _handle):
+                raise RuntimeError("NVML_ERROR_NOT_SUPPORTED")
+
+            def nvmlDeviceGetUtilizationRates(self, _handle):
+                return SimpleNamespace(gpu=73, memory=0)
+
+            def nvmlDeviceGetTemperature(self, _handle, _sensor):
+                return 61
+
+        with mock.patch.object(telemetry_mod, "_ensure_nvml", return_value=UmaFakeNvml()):
+            metrics = telemetry_mod._collect_nvml_metrics(0)
+
+        self.assertEqual(metrics["gpuName"], "NVIDIA GB10")
+        self.assertEqual(metrics["gpuUtil"], 73)
+        self.assertEqual(metrics["gpuTemp"], 61)
+        self.assertNotIn("vramTotalBytes", metrics)
+        self.assertNotIn("vramUsedBytes", metrics)
+
+        # Verify _ensure_nvml falls back to zero-dep ctypes loader when pynvml is missing.
+        fake_ctypes_nvml = UmaFakeNvml()
+        with (
+            mock.patch.object(telemetry_mod, "_NVML_STATE", "uninitialized"),
+            mock.patch.object(telemetry_mod, "_NVML_BACKEND", None),
+            mock.patch.dict(sys.modules, {"pynvml": None}),
+            mock.patch.object(telemetry_mod, "_load_ctypes_nvml", return_value=fake_ctypes_nvml),
+        ):
+            backend = telemetry_mod._ensure_nvml()
+            self.assertIs(backend, fake_ctypes_nvml)
+
+    def test_dxgi_adapter_selection_and_vram_budget_prefers_dedicated(self):
+        gib = 1024 ** 3
+        sw_adapter = telemetry_mod.DxgiAdapterInfo(
+            index=0,
+            description="Microsoft Basic Render Driver",
+            vendor_id=0x1414,
+            device_id=0x8C,
+            dedicated_video_memory=0,
+            dedicated_system_memory=0,
+            shared_system_memory=32 * gib,
+            luid_high=0,
+            luid_low=0x1111,
+            flags=telemetry_mod._DXGI_ADAPTER_FLAG_SOFTWARE,
+        )
+        igpu = telemetry_mod.DxgiAdapterInfo(
+            index=1,
+            description="Intel(R) Graphics",
+            vendor_id=0x8086,
+            device_id=0x1,
+            dedicated_video_memory=128 * 1024 * 1024,
+            dedicated_system_memory=0,
+            shared_system_memory=16 * gib,
+            luid_high=0,
+            luid_low=0x2222,
+            flags=0,
+        )
+        uma_nv = telemetry_mod.DxgiAdapterInfo(
+            index=2,
+            description="NVIDIA GB10",
+            vendor_id=0x10DE,
+            device_id=0x2,
+            dedicated_video_memory=32 * gib,
+            dedicated_system_memory=0,
+            shared_system_memory=int(15.4 * gib),
+            luid_high=0,
+            luid_low=0xABCD,
+            flags=0,
+        )
+
+        # Skips software adapter and matches cleaned CUDA name.
+        picked = telemetry_mod.select_primary_dxgi_adapter(
+            [sw_adapter, igpu, uma_nv],
+            preferred_name="cuda:0 NVIDIA GB10 : cudaMallocAsync",
+            preferred_vendor_id=0x10DE,
+        )
+        self.assertEqual(picked, uma_nv)
+        self.assertEqual(picked.luid_tag, "luid_0x00000000_0x0000ABCD")
+
+        # Vendor fallback when name does not match directly.
+        picked_vendor = telemetry_mod.select_primary_dxgi_adapter(
+            [sw_adapter, igpu, uma_nv],
+            preferred_name="Unknown GPU",
+            preferred_vendor_id=0x10DE,
+        )
+        self.assertEqual(picked_vendor, uma_nv)
+
+        # Software-only list returns None.
+        self.assertIsNone(telemetry_mod.select_primary_dxgi_adapter([sw_adapter]))
+
+        # detect_vram_info prefers DXGI DedicatedVideoMemory (32 GiB) over torch 46.6 GiB UMA total.
+        fake_mm = SimpleNamespace(
+            get_torch_device=lambda: SimpleNamespace(type="cuda", index=0),
+            get_total_memory=lambda _dev: int(46.6 * gib),
+            get_torch_device_name=lambda _dev: "cuda:0 NVIDIA GB10 : cudaMallocAsync",
+            EXTRA_RESERVED_VRAM=2 * gib,
+        )
+        fake_psutil = SimpleNamespace(
+            virtual_memory=lambda: SimpleNamespace(total=int(30.7 * gib)),
+        )
+        fake_comfy = SimpleNamespace(model_management=fake_mm)
+        with (
+            mock.patch.dict(
+                sys.modules,
+                {
+                    "comfy": fake_comfy,
+                    "comfy.model_management": fake_mm,
+                    "psutil": fake_psutil,
+                },
+            ),
+            mock.patch.object(telemetry_mod, "get_primary_dxgi_adapter", return_value=uma_nv),
+        ):
+            info = vram_budget_mod.detect_vram_info()
+
+        self.assertEqual(info["vramTotalBytes"], 32 * gib)
+        self.assertEqual(info["vramReservedBytes"], 2 * gib)
+        self.assertEqual(info["ramTotalBytes"], int(30.7 * gib))
+
+    def test_pdh_luid_filtering_engine_max_aggregation_and_nonblocking_prime(self):
+        target_luid = "luid_0x00000000_0x00019086"
+        engine_items = [
+            # Other adapter (must be ignored even at 99%)
+            ("pid_100_luid_0x00000000_0x0000FFFF_phys_0_eng_0_engtype_3D", 99.0),
+            # Target adapter (lowercase hex to test case-insensitivity): two PIDs share 3D engine
+            ("pid_200_luid_0x00000000_0x00019086_phys_0_eng_0_engtype_3D", 22.4),
+            ("pid_300_luid_0x00000000_0x00019086_phys_0_eng_0_engtype_3D", 35.6),
+            # Another engine on target adapter with lower total
+            ("pid_300_luid_0x00000000_0x00019086_phys_0_eng_5_engtype_Compute_0", 41.2),
+            # Invalid readings ignored
+            ("pid_400_luid_0x00000000_0x00019086_phys_0_eng_1_engtype_Copy", float("nan")),
+            ("pid_401_luid_0x00000000_0x00019086_phys_0_eng_1_engtype_Copy", -5.0),
+        ]
+        self.assertEqual(
+            telemetry_mod.aggregate_pdh_engine_utilization(engine_items, target_luid),
+            58,
+        )
+        # Clamps summed engine jitter > 100 to 100.
+        clamped_items = [
+            ("pid_1_luid_0x00000000_0x00019086_phys_0_eng_0_engtype_3D", 62.0),
+            ("pid_2_luid_0x00000000_0x00019086_phys_0_eng_0_engtype_3D", 55.0),
+        ]
+        self.assertEqual(
+            telemetry_mod.aggregate_pdh_engine_utilization(clamped_items, target_luid),
+            100,
+        )
+        self.assertIsNone(
+            telemetry_mod.aggregate_pdh_engine_utilization(engine_items, "luid_0x00000000_0x00000001")
+        )
+
+        mem_items = [
+            ("luid_0x00000000_0x00019086_phys_0", 4_000_000_000),
+            ("luid_0x00000000_0x00019086_phys_1", 500_000_000),
+            ("luid_0x00000000_0x0000FFFF_phys_0", 9_999_999_999),
+        ]
+        self.assertEqual(
+            telemetry_mod.aggregate_pdh_adapter_memory(mem_items, target_luid),
+            4_500_000_000,
+        )
+        self.assertIsNone(
+            telemetry_mod.aggregate_pdh_adapter_memory(mem_items, "luid_0x00000000_0x00000001")
+        )
+
+        # Persistent collector: first call primes only, enforces >=250ms interval, never sleeps.
+        collector = telemetry_mod._PdhGpuCollector(min_interval_sec=0.25)
+        collector._state = "ready"
+        prime_calls = 0
+        collect_calls = 0
+        clock = [100.0]
+
+        def fake_prime():
+            nonlocal prime_calls
+            prime_calls += 1
+            return True
+
+        def fake_collect():
+            nonlocal collect_calls
+            collect_calls += 1
+            return (
+                engine_items,
+                [("luid_0x00000000_0x00019086_phys_0", 8_000_000_000)],
+                [("luid_0x00000000_0x00019086_phys_0", 1_200_000_000)],
+            )
+
+        collector._prime_locked = fake_prime
+        collector._collect_raw_locked = fake_collect
+
+        # 1st call: prime only -> None
+        self.assertIsNone(collector.sample(target_luid, monotonic_fn=lambda: clock[0]))
+        self.assertEqual((prime_calls, collect_calls), (1, 0))
+
+        # 2nd call < 250ms later -> still None, no collect
+        clock[0] = 100.10
+        self.assertIsNone(collector.sample(target_luid, monotonic_fn=lambda: clock[0]))
+        self.assertEqual((prime_calls, collect_calls), (1, 0))
+
+        # 3rd call >= 250ms later -> collects once and returns filtered metrics
+        clock[0] = 100.30
+        sample1 = collector.sample(target_luid, monotonic_fn=lambda: clock[0])
+        self.assertEqual(
+            sample1,
+            {
+                "gpuUtil": 58,
+                "vramDedicatedUsedBytes": 8_000_000_000,
+                "vramSharedUsedBytes": 1_200_000_000,
+            },
+        )
+        self.assertEqual((prime_calls, collect_calls), (1, 1))
+
+        # 4th call < 250ms after 3rd -> reuses cached snapshot without re-collecting
+        clock[0] = 100.40
+        sample2 = collector.sample(target_luid, monotonic_fn=lambda: clock[0])
+        self.assertEqual(sample2, sample1)
+        self.assertEqual((prime_calls, collect_calls), (1, 1))
+
+    def test_unified_memory_detection_signals(self):
+        gib = 1024 ** 3
+        self.assertTrue(telemetry_mod.detect_unified_memory(device_type="mps"))
+        self.assertTrue(telemetry_mod.detect_unified_memory(device_type="cuda", is_integrated=True))
+        # 64 GiB physical RAM, 30.7 GiB OS RAM, 32 GiB carved-out dedicated VRAM -> UMA True
+        self.assertTrue(
+            telemetry_mod.detect_unified_memory(
+                device_type="cuda",
+                is_integrated=False,
+                physical_ram_total_bytes=64 * gib,
+                ram_total_bytes=int(30.7 * gib),
+                dedicated_vram_total_bytes=32 * gib,
+            )
+        )
+        # Discrete 24 GiB GPU on 64 GiB desktop (63.8 GiB OS RAM) -> UMA False
+        self.assertFalse(
+            telemetry_mod.detect_unified_memory(
+                device_type="cuda",
+                is_integrated=False,
+                physical_ram_total_bytes=64 * gib,
+                ram_total_bytes=int(63.8 * gib),
+                dedicated_vram_total_bytes=24 * gib,
+            )
+        )
+
+    def test_collect_system_telemetry_uma_and_backward_compat(self):
+        gib = 1024 ** 3
+        uma_adapter = telemetry_mod.DxgiAdapterInfo(
+            index=0,
+            description="NVIDIA GB10",
+            vendor_id=0x10DE,
+            device_id=0x1,
+            dedicated_video_memory=32 * gib,
+            dedicated_system_memory=0,
+            shared_system_memory=int(15.4 * gib),
+            luid_high=0,
+            luid_low=0x1234,
+        )
+        fake_psutil = SimpleNamespace(
+            virtual_memory=lambda: SimpleNamespace(total=int(30.7 * gib), available=int(18.7 * gib)),
+            cpu_percent=lambda interval=None: 27.6,
+        )
+        fake_server = SimpleNamespace(
+            prompt_queue=SimpleNamespace(get_current_queue=lambda: (["r1"], ["p1", "p2"]))
+        )
+
+        # Scenario A: Windows UMA where NVML lacks memory info & util, DXGI+PDH fills them.
+        with (
+            mock.patch.dict(sys.modules, {"psutil": fake_psutil}),
+            mock.patch.object(
+                telemetry_mod,
+                "_probe_torch_device_info",
+                return_value={
+                    "device": SimpleNamespace(type="cuda", index=0),
+                    "device_type": "cuda",
+                    "device_index": 0,
+                    "gpu_name": "NVIDIA GB10",
+                    "is_integrated": False,
+                    "vram_reserved_bytes": 2 * gib,
+                },
+            ),
+            mock.patch.object(
+                telemetry_mod,
+                "_collect_nvml_metrics",
+                return_value={"gpuName": "NVIDIA GB10", "gpuTemp": 54},
+            ),
+            mock.patch.object(telemetry_mod, "get_primary_dxgi_adapter", return_value=uma_adapter),
+            mock.patch.object(
+                telemetry_mod,
+                "_sample_pdh_gpu",
+                return_value={
+                    "gpuUtil": 64,
+                    "vramDedicatedUsedBytes": 14 * gib,
+                    "vramSharedUsedBytes": 2 * gib,
+                },
+            ),
+            mock.patch.object(telemetry_mod, "_get_physical_ram_total_bytes", return_value=64 * gib),
+        ):
+            data = telemetry_mod.collect_system_telemetry(fake_server)
+
+        self.assertEqual(data["gpuName"], "NVIDIA GB10")
+        self.assertEqual(data["gpuUtil"], 64)
+        self.assertEqual(data["gpuTemp"], 54)
+        self.assertEqual(data["vramTotalBytes"], 32 * gib)
+        self.assertEqual(data["vramUsedBytes"], 14 * gib)
+        self.assertEqual(data["vramDedicatedTotalBytes"], 32 * gib)
+        self.assertEqual(data["vramDedicatedUsedBytes"], 14 * gib)
+        self.assertEqual(data["vramSharedTotalBytes"], int(15.4 * gib))
+        self.assertEqual(data["vramSharedUsedBytes"], 2 * gib)
+        self.assertEqual(data["vramReservedBytes"], 2 * gib)
+        self.assertEqual(data["ramTotalBytes"], int(30.7 * gib))
+        self.assertEqual(data["ramUsedBytes"], int(30.7 * gib) - int(18.7 * gib))
+        self.assertEqual(data["physicalRamTotalBytes"], 64 * gib)
+        self.assertEqual(data["cpuUtil"], 28)
+        self.assertTrue(data["unifiedMemory"])
+        self.assertEqual(data["telemetrySource"], "nvml+dxgi+pdh")
+        self.assertEqual(data["queueRunning"], 1)
+        self.assertEqual(data["queuePending"], 2)
+
+        # Scenario B: Non-Windows / MPS fallback (no NVML, no DXGI/PDH) stays backward-compatible.
+        with (
+            mock.patch.dict(sys.modules, {"psutil": fake_psutil}),
+            mock.patch.object(
+                telemetry_mod,
+                "_probe_torch_device_info",
+                return_value={
+                    "device": SimpleNamespace(type="mps"),
+                    "device_type": "mps",
+                    "device_index": 0,
+                    "gpu_name": "mps",
+                },
+            ),
+            mock.patch.object(telemetry_mod, "_collect_nvml_metrics", return_value={}),
+            mock.patch.object(telemetry_mod, "get_primary_dxgi_adapter", return_value=None),
+            mock.patch.object(telemetry_mod, "_probe_torch_vram", return_value=(36 * gib, 9 * gib)),
+            mock.patch.object(telemetry_mod, "_get_physical_ram_total_bytes", return_value=0),
+        ):
+            fallback = telemetry_mod.collect_system_telemetry()
+
+        self.assertEqual(fallback["gpuName"], "mps")
+        self.assertEqual(fallback["vramTotalBytes"], 36 * gib)
+        self.assertEqual(fallback["vramUsedBytes"], 9 * gib)
+        self.assertTrue(fallback["unifiedMemory"])
+        self.assertEqual(fallback["telemetrySource"], "torch")
+        self.assertNotIn("vramDedicatedTotalBytes", fallback)
+        self.assertNotIn("physicalRamTotalBytes", fallback)
 
 
 if __name__ == "__main__":
