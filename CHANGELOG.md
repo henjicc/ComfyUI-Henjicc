@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-21
+
+### 原子任务取消与宿主能力精准探测
+
+- 新增 `POST /henjicc/ps/jobs/{prompt_id}/cancel` 原子任务取消接口：优先从等待队列移除目标任务，未命中时再在队列锁内精准核对并中断对应运行中任务，避免排队转运行竞态及误杀其他运行中任务；已完成或不存在的任务幂等返回 `not_found`。
+- `/henjicc/ps/capabilities` 新增显式能力位 `jobCancel: true`，并将 `jobsApi` 改为按宿主 ComfyUI 实际注册的取消路由动态探测，避免旧版宿主因固定上报 `true` 而先触发 404。
+
 ## [0.1.4] - 2026-12-21
 
 ### Apple Silicon MPS 遥测与显存预算修复
