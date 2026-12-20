@@ -125,9 +125,10 @@ def detect_vram_info() -> dict[str, Any]:
 
     # On Windows (especially unified-memory WDDM devices), torch.cuda.mem_get_info includes
     # WDDM shared system memory. Prefer DXGI DedicatedVideoMemory so vram_gib + usable_ram_gib
-    # does not double-count the shared pool.
+    # does not double-count the shared pool. Skip DXGI/NVML when the active torch device is MPS.
+    is_mps = isinstance(dev_type, str) and dev_type.lower() == "mps"
     dxgi_dedicated = 0
-    if not is_cpu:
+    if not is_cpu and not is_mps:
         dxgi_dedicated = _detect_dxgi_dedicated_vram(
             device=dev,
             preferred_name=preferred_name,
@@ -135,7 +136,7 @@ def detect_vram_info() -> dict[str, Any]:
         if dxgi_dedicated > 0:
             total_vram = dxgi_dedicated
 
-    if total_vram <= 0 and dev_type == "mps":
+    if total_vram <= 0 and is_mps:
         try:
             import torch
 
@@ -145,7 +146,7 @@ def detect_vram_info() -> dict[str, Any]:
         except Exception:
             pass
 
-    if total_vram <= 0:
+    if total_vram <= 0 and not is_mps:
         try:
             from ..ps_bridge.telemetry import _ensure_nvml
 
@@ -172,12 +173,12 @@ def detect_vram_info() -> dict[str, Any]:
         except Exception:
             pass
 
-    if total_vram <= 0 and dev_type == "mps" and total_ram > 0:
+    if total_vram <= 0 and is_mps and total_ram > 0:
         total_vram = int(total_ram * 0.67)
 
     # Apple Silicon MPS shares a single unified memory pool with host RAM (vramTotalBytes
     # is a recommended slice of ramTotalBytes, not a separate discrete/carved-out bank).
-    unified_memory = isinstance(dev_type, str) and dev_type.lower() == "mps"
+    unified_memory = is_mps
 
     return {
         "vramTotalBytes": total_vram,
