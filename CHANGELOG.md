@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-22
+
+### 只读运行时探测接口与本机鉴权加固
+
+- 新增只读运行时元数据探测接口 `GET /henjicc/ps/runtime`：非阻塞返回桥接协议版本、节点与 ComfyUI 版本、系统与 Python/Torch/设备后端信息、目录与多路径模型搜索配置（自动涵盖 `extra_model_paths.yaml` 与共享模型目录）、已安装自定义节点列表、ComfyUI-Manager 存在性及脱敏后的导入失败摘要，不执行子进程、不递归扫描模型文件且绝不暴露环境变量、密钥或原始堆栈。
+- 为 `/henjicc/ps/runtime` 新增更严格的 `check_runtime_inspect_request` 鉴权守卫：始终拦截跨站 CSRF / 非法 `Origin` / DNS Rebinding，未提供有效 `HENJICC_PS_TOKEN` Bearer 令牌时仅放行严格回环地址（`127.0.0.1` / `::1`）且 `Host` 为 `localhost`/回环的请求，拒绝未认证局域网与远程访问并返回 JSON 错误。
+- `/henjicc/ps/capabilities` 新增能力标志 `runtimeInspect: true`，完整保持与既有 Photoshop 插件及桥接协议的向后兼容。
+
 ## [0.1.5] - 2026-12-21
 
 ### 原子任务取消与宿主能力精准探测
