@@ -43,7 +43,7 @@ template_version: 34
 - `HENJICC_MEDIA` 保存稳定素材 ID、引用和可选预设；删除素材不重定向引用，替换保留身份。视频原声显式开启，引用编号随实际类型和顺序编译；用户提示词本身不翻译。
 - 模型 profile 以实际执行连接派生。前端通过宿主 `graphToPrompt` 解析虚拟路由，后端以 hidden prompt 为权威；HTTP 提交回调仅更新执行输入中的连接缓存标记，不改保存的 UI 工作流。
 - 超级输入按需显示输出，后端输出顺序固定（索引 0–4 保持兼容，尾部追加索引 5 `primary_image` 与索引 6 `primary_mask`，可选支持 `mask_path` 与 `invert_mask`）。提交回调将 `_output_names` 转为固定编号；没有映射的旧 API 图保持原编号，未解析映射拒绝执行。直接嵌入执行器需调用 `prepare_media_prompt` 或提供固定编号 API 图。
-- PS 桥接协议节点（`HenjiccLayerInput`、`HenjiccOutput`）脱离 Photoshop 均可独立运行预览；`/henjicc/ps/*` 路由对本机/局域网兼容 UXP 请求头并拦截跨站 CSRF，非局域网访问强制校验环境变量 `HENJICC_PS_TOKEN` Bearer 凭据。
+- PS 桥接协议节点（`HenjiccLayerInput`、`HenjiccOutput`）脱离 Photoshop 均可独立运行预览；`/henjicc/ps/*` 常规路由对本机/局域网兼容 UXP 请求头并拦截跨站 CSRF，非局域网访问强制校验环境变量 `HENJICC_PS_TOKEN` Bearer 凭据；只读运行时探测 `/henjicc/ps/runtime` 更严格限制为回环地址 + `localhost`/回环 `Host` 或有效 Bearer 令牌。
 - `HenjiccQwenReferenceList` 保留内部 ID，实际为通用参考图处理，输出标准 IMAGE 列表并保留 RGBA、独立尺寸和顺序。千问的十图限制不扩散到通用素材；分配器提供十六个独立槽以连接 Fibo 等原生编码器。超级输入识别 Fibo 2.0 后编译 `<image_N>` 引用，不套用千问编号。
 - 尺寸预设只管理提示词与可选尺寸，不干预模型、种子或采样参数。画板预览与执行共用 Python 规则；参考图预算独立于输出画布。未知变换不能用源图尺寸伪装执行结果。
 - H3 素材和输出节点保持原生 24 fps、17k+5 模型网格及同步裁音画。参考图、源视频和音频支持范围以 schema 与执行校验为准，不将某个工作流的配方写成节点默认行为。

@@ -30,6 +30,7 @@ blob_store_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.blob_store"
 workflow_store_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.workflow_store")
 preflight_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.preflight")
 routes_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.routes")
+runtime_inspect_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.runtime_inspect")
 svg_sanitize_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.svg_sanitize")
 telemetry_mod = importlib.import_module(_PACKAGE_NAME + ".ps_bridge.telemetry")
 vram_budget_mod = importlib.import_module(_PACKAGE_NAME + ".image.vram_budget")
@@ -266,6 +267,114 @@ class TestPsBridgeSecurity(unittest.TestCase):
                 self._req(method="POST", content_type="application/json"),
                 expect_json=True,
             )
+
+    def test_runtime_inspect_security_strict_loopback_and_bearer(self):
+        import json
+
+        # 1. Loopback peer + loopback/localhost Host allowed without token.
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HENJICC_PS_TOKEN", None)
+            security.check_runtime_inspect_request(self._req(remote="127.0.0.1", host="127.0.0.1:8188"))
+            security.check_runtime_inspect_request(self._req(remote="::1", host="localhost:8188"))
+            security.check_runtime_inspect_request(self._req(remote="::1", host="[::1]:8188"))
+            security.check_runtime_inspect_request(self._req(remote="::ffff:127.0.0.1", host="127.0.0.1:8188"))
+            security.check_runtime_inspect_request(
+                self._req(
+                    remote="127.0.0.1",
+                    host="127.0.0.1:8188",
+                    headers={"Origin": "http://127.0.0.1:8188", "Sec-Fetch-Site": "same-origin"},
+                )
+            )
+
+            # 2. Unauthenticated LAN and remote callers MUST be rejected with 403 JSON error.
+            for remote, host in [
+                ("192.168.1.50", "192.168.1.20:8188"),
+                ("192.168.1.50", "127.0.0.1:8188"),
+                ("10.0.0.5", "10.0.0.2:8188"),
+                ("172.16.2.3", "172.16.2.4:8188"),
+                ("::ffff:192.168.1.50", "192.168.1.20:8188"),
+                ("fd00::2", "[fd00::1]:8188"),
+                ("fe80::2", "[fe80::1]:8188"),
+                ("8.8.8.8", "comfy.example.com"),
+                (None, "127.0.0.1:8188"),
+            ]:
+                with self.subTest(remote=remote, host=host):
+                    with self.assertRaises(web.HTTPForbidden) as ctx:
+                        security.check_runtime_inspect_request(
+                            self._req(
+                                remote=remote,
+                                host=host,
+                                headers={"X-Forwarded-For": "127.0.0.1"},
+                            )
+                        )
+                    self.assertEqual(ctx.exception.content_type, "application/json")
+                    self.assertEqual(
+                        json.loads(ctx.exception.text),
+                        {"error": security.RUNTIME_INSPECT_AUTH_ERROR},
+                    )
+
+            # 3. DNS rebinding / non-loopback Host from loopback peer rejected without token.
+            for bad_host in ("evil.example:8188", "192.168.1.20:8188", "8.8.8.8:8188", "[invalid:8188", ""):
+                with self.subTest(bad_host=bad_host), self.assertRaises(web.HTTPForbidden) as ctx:
+                    security.check_runtime_inspect_request(self._req(remote="127.0.0.1", host=bad_host))
+                self.assertEqual(ctx.exception.content_type, "application/json")
+
+            # 4. Cross-site / cross-origin / null origin rejected with 403 JSON.
+            for bad_headers in [
+                {"Sec-Fetch-Site": "cross-site"},
+                {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+                {"Origin": "https://evil.example"},
+                {"Origin": "http://127.0.0.1:3000"},
+                {"Origin": "null"},
+            ]:
+                with self.subTest(bad_headers=bad_headers), self.assertRaises(web.HTTPForbidden) as ctx:
+                    security.check_runtime_inspect_request(self._req(headers=bad_headers))
+                self.assertEqual(ctx.exception.content_type, "application/json")
+
+        # 5. With HENJICC_PS_TOKEN configured: LAN/remote without token -> 401 JSON; valid Bearer -> allowed.
+        with mock.patch.dict(os.environ, {"HENJICC_PS_TOKEN": "runtime-secret"}):
+            for remote, host in [
+                ("192.168.1.50", "192.168.1.20:8188"),
+                ("8.8.8.8", "comfy.example.com"),
+                ("127.0.0.1", "comfy.example.com"),
+            ]:
+                with self.subTest(unauth_remote=remote, unauth_host=host):
+                    with self.assertRaises(web.HTTPUnauthorized) as ctx:
+                        security.check_runtime_inspect_request(self._req(remote=remote, host=host))
+                    self.assertEqual(ctx.exception.content_type, "application/json")
+                    self.assertEqual(
+                        json.loads(ctx.exception.text),
+                        {"error": security.RUNTIME_INSPECT_AUTH_ERROR},
+                    )
+                    self.assertIn("Bearer", ctx.exception.headers.get("WWW-Authenticate", ""))
+
+                    # Valid Bearer token succeeds from LAN or remote.
+                    security.check_runtime_inspect_request(
+                        self._req(
+                            remote=remote,
+                            host=host,
+                            headers={"Authorization": "Bearer runtime-secret"},
+                        )
+                    )
+
+            # Wrong Bearer token rejected with 401 even on loopback.
+            with self.assertRaises(web.HTTPUnauthorized):
+                security.check_runtime_inspect_request(
+                    self._req(remote="127.0.0.1", headers={"Authorization": "Bearer wrong"})
+                )
+
+            # Cross-site CSRF still blocked even with valid Bearer token.
+            with self.assertRaises(web.HTTPForbidden):
+                security.check_runtime_inspect_request(
+                    self._req(
+                        remote="192.168.1.50",
+                        host="192.168.1.20:8188",
+                        headers={
+                            "Authorization": "Bearer runtime-secret",
+                            "Sec-Fetch-Site": "cross-site",
+                        },
+                    )
+                )
 
 
 class TestPsBlobStore(unittest.TestCase):
@@ -679,6 +788,7 @@ class TestPsBridgeRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data["svgOutput"])
         self.assertFalse(data["jobsApi"])
         self.assertTrue(data["jobCancel"])
+        self.assertTrue(data["runtimeInspect"])
         self.assertIsInstance(data["comfyuiVersion"], str)
         self.assertTrue(len(data["comfyuiVersion"]) > 0)
 
@@ -1273,6 +1383,178 @@ class TestPsBridgeRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r_tel.status, 200)
         tel = await r_tel.json()
         self.assertIsInstance(tel, dict)
+
+    async def test_runtime_endpoint_metadata_sanitization_and_http_guards(self):
+        import json
+
+        fake_base = Path(self.temp.name) / "fake_comfy"
+        fake_models = fake_base / "models"
+        fake_ckpts = fake_models / "checkpoints"
+        fake_loras = fake_models / "loras"
+        fake_extra_loras = Path(self.temp.name) / "shared_models" / "loras"
+        fake_nodes_dir = fake_base / "custom_nodes"
+        for d in (
+            fake_ckpts,
+            fake_loras,
+            fake_extra_loras,
+            fake_nodes_dir / "ComfyUI-Henjicc",
+            fake_nodes_dir / "ComfyUI-Manager",
+            fake_nodes_dir / ".hidden_pack",
+            fake_nodes_dir / "__pycache__",
+            fake_nodes_dir / "DisabledPack.disabled",
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+        (fake_nodes_dir / "not_a_dir.txt").write_text("demo", encoding="utf-8")
+
+        folder_map = {
+            "custom_nodes": [str(fake_nodes_dir), str(fake_nodes_dir)],
+            "checkpoints": [str(fake_ckpts)],
+            "loras": [str(fake_loras), str(fake_extra_loras), str(fake_loras)],
+        }
+
+        def _fake_get_folder_paths(category: str):
+            if category not in folder_map:
+                raise KeyError(category)
+            return list(folder_map[category])
+
+        fake_folder_paths = ModuleType("folder_paths")
+        fake_folder_paths.base_path = str(fake_base)
+        fake_folder_paths.models_dir = str(fake_models)
+        fake_folder_paths.get_input_directory = lambda: str(self.input_dir)
+        fake_folder_paths.get_output_directory = lambda: str(self.output_dir)
+        fake_folder_paths.get_temp_directory = lambda: str(self.temp_dir)
+        fake_folder_paths.get_user_directory = lambda: str(self.user_dir)
+        fake_folder_paths.get_folder_paths = _fake_get_folder_paths
+
+        fake_cm_global = ModuleType("cm_global")
+        fake_cm_global.error_dict = {
+            "broken_pack": {
+                "name": "broken_pack",
+                "path": "/fake/custom_nodes/broken_pack",
+                "msg": "Traceback (most recent call last):\n  token=SECRET_DO_NOT_LEAK\nModuleNotFoundError: No module named 'demo_dep'",
+            }
+        }
+
+        fake_env = {
+            "DEMO_PRIVATE_API_KEY": "env-secret-value-must-not-leak",
+            "HENJICC_PS_TOKEN": "bridge-runtime-token",
+        }
+        with (
+            mock.patch.dict(os.environ, fake_env, clear=False),
+            mock.patch.dict(
+                sys.modules,
+                {"folder_paths": fake_folder_paths, "cm_global": fake_cm_global},
+            ),
+        ):
+            resp = await self.client.get("/henjicc/ps/runtime")
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+            data = await resp.json()
+
+            self.assertEqual(data["bridgeProtocol"], protocol.BRIDGE_PROTOCOL)
+            self.assertIsInstance(data["nodeVersion"], str)
+            self.assertTrue(len(data["nodeVersion"]) > 0)
+            self.assertIsInstance(data["comfyuiVersion"], str)
+            self.assertEqual(data["os"], sys.platform)
+            self.assertIsInstance(data["platform"], str)
+            self.assertEqual(data["basePath"], os.path.normpath(str(fake_base)))
+            self.assertEqual(data["modelsRoot"], os.path.normpath(str(fake_models)))
+            self.assertEqual(data["inputDir"], os.path.normpath(str(self.input_dir)))
+            self.assertEqual(data["outputDir"], os.path.normpath(str(self.output_dir)))
+            self.assertEqual(data["tempDir"], os.path.normpath(str(self.temp_dir)))
+            self.assertEqual(data["userDir"], os.path.normpath(str(self.user_dir)))
+            self.assertEqual(data["customNodesDirs"], [os.path.normpath(str(fake_nodes_dir))])
+            self.assertEqual(
+                data["modelSearchPaths"],
+                {
+                    "checkpoints": [os.path.normpath(str(fake_ckpts))],
+                    "loras": [
+                        os.path.normpath(str(fake_loras)),
+                        os.path.normpath(str(fake_extra_loras)),
+                    ],
+                },
+            )
+            self.assertEqual(data["pythonExecutable"], os.path.normpath(sys.executable))
+            self.assertIsInstance(data["pythonVersion"], str)
+            self.assertIsInstance(data["embeddedPython"], bool)
+            self.assertIn(data["deviceType"], {"cuda", "mps", "xpu", "cpu", "privateuseone"})
+            self.assertEqual(data["installedCustomNodes"], ["ComfyUI-Henjicc", "ComfyUI-Manager"])
+            self.assertTrue(data["hasComfyManager"])
+            self.assertEqual(
+                data["importFailures"],
+                [{"module": "broken_pack", "errorType": "ModuleNotFoundError"}],
+            )
+
+            # Ensure no env secrets, tokens, or raw tracebacks ever leak into response.
+            raw_json = json.dumps(data)
+            self.assertNotIn("env-secret-value-must-not-leak", raw_json)
+            self.assertNotIn("bridge-runtime-token", raw_json)
+            self.assertNotIn("SECRET_DO_NOT_LEAK", raw_json)
+            self.assertNotIn("Traceback", raw_json)
+
+            # Cross-site & bad Origin blocked over HTTP.
+            r_csrf = await self.client.get(
+                "/henjicc/ps/runtime",
+                headers={"Sec-Fetch-Site": "cross-site"},
+            )
+            self.assertEqual(r_csrf.status, 403)
+            self.assertEqual(r_csrf.content_type, "application/json")
+
+            r_origin = await self.client.get(
+                "/henjicc/ps/runtime",
+                headers={"Origin": "https://evil.example"},
+            )
+            self.assertEqual(r_origin.status, 403)
+            self.assertEqual(r_origin.content_type, "application/json")
+
+            # Non-loopback Host without Bearer rejected with 401 JSON when token is configured.
+            r_lan_unauth = await self.client.get(
+                "/henjicc/ps/runtime",
+                headers={"Host": "192.168.1.20:8188"},
+            )
+            self.assertEqual(r_lan_unauth.status, 401)
+            self.assertEqual(
+                await r_lan_unauth.json(),
+                {"error": security.RUNTIME_INSPECT_AUTH_ERROR},
+            )
+
+            # Non-loopback Host WITH valid Bearer token succeeds.
+            r_lan_auth = await self.client.get(
+                "/henjicc/ps/runtime",
+                headers={
+                    "Host": "192.168.1.20:8188",
+                    "Authorization": "Bearer bridge-runtime-token",
+                },
+            )
+            self.assertEqual(r_lan_auth.status, 200)
+
+        # Without HENJICC_PS_TOKEN, non-loopback Host is rejected with 403 JSON.
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HENJICC_PS_TOKEN", None)
+            r_lan_no_tok = await self.client.get(
+                "/henjicc/ps/runtime",
+                headers={"Host": "192.168.1.20:8188"},
+            )
+            self.assertEqual(r_lan_no_tok.status, 403)
+            self.assertEqual(
+                await r_lan_no_tok.json(),
+                {"error": security.RUNTIME_INSPECT_AUTH_ERROR},
+            )
+
+        # Manager route detection works even when ComfyUI-Manager folder is absent.
+        mgr_server = SimpleNamespace(
+            routes=web.RouteTableDef(),
+            user_manager=self.fake_server.user_manager,
+        )
+
+        @mgr_server.routes.get("/manager/version")
+        async def _mgr_ver(_request):
+            return web.Response(text="3.0")
+
+        self.assertTrue(runtime_inspect_mod.detect_manager_route(mgr_server))
+        self.assertFalse(runtime_inspect_mod.detect_manager_route(self.fake_server))
+
+    async def test_preflight_vram_budget_matrix(self):
 
         vram_mod = importlib.import_module(_PACKAGE_NAME + ".image.vram_budget")
         gib = 1024 ** 3

@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 PROTOCOL_VERSION = 1
+BRIDGE_PROTOCOL = f"henji-bridge-v{PROTOCOL_VERSION}"
 
 PREFIX = "/henjicc/ps"
 

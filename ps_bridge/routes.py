@@ -33,7 +33,8 @@ from .protocol import (
     validate_sha256,
     validate_workflow_id,
 )
-from .security import check_ps_request
+from .runtime_inspect import collect_runtime_info, detect_manager_route
+from .security import check_ps_request, check_runtime_inspect_request
 from .telemetry import collect_system_telemetry
 from .workflow_store import PsWorkflowStore
 
@@ -240,7 +241,7 @@ def register_ps_bridge_routes(
     blob_stores: dict[str, PsBlobStore] = {}
     workflow_stores: dict[str, PsWorkflowStore] = {}
 
-    async def run_limited(fn: Callable[..., Any], *args: Any) -> Any:
+    async def run_limited(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """Run blocking work in a worker thread, holding the semaphore until the worker thread truly exits."""
         await semaphore.acquire()
         loop = asyncio.get_running_loop()
@@ -254,7 +255,7 @@ def register_ps_bridge_routes(
 
         def _worker() -> Any:
             try:
-                return fn(*args)
+                return fn(*args, **kwargs)
             finally:
                 try:
                     loop.call_soon_threadsafe(_release_once)
@@ -335,13 +336,14 @@ def register_ps_bridge_routes(
         *,
         expect_json: bool = False,
         max_bytes: int | None = None,
+        auth_checker: Callable[..., None] = check_ps_request,
     ):
         def decorator(fn):
             @wraps(fn)
             async def handle(request: web.BaseRequest) -> web.StreamResponse:
                 is_head = request.method.upper() == "HEAD"
                 try:
-                    check_ps_request(request, expect_json=expect_json, max_bytes=max_bytes)
+                    auth_checker(request, expect_json=expect_json, max_bytes=max_bytes)
                     return await fn(request)
                 except web.HTTPException:
                     raise
@@ -388,9 +390,22 @@ def register_ps_bridge_routes(
                 "jobsApi": _detect_host_jobs_api(server, request),
                 "jobCancel": True,
                 "telemetry": True,
+                "runtimeInspect": True,
             },
             headers={"Cache-Control": "no-store"},
         )
+
+    @server.routes.get(PREFIX + "/runtime")
+    @endpoint(auth_checker=check_runtime_inspect_request)
+    async def runtime_info(request: web.BaseRequest) -> web.Response:
+        has_manager_route = detect_manager_route(server, request)
+        data = await run_limited(
+            collect_runtime_info,
+            node_version=_detect_node_version(),
+            comfyui_version=_detect_comfyui_version(),
+            has_manager_route=has_manager_route,
+        )
+        return web.json_response(data, headers={"Cache-Control": "no-store"})
 
     @server.routes.post(PREFIX + "/jobs/{prompt_id}/cancel")
     @endpoint()

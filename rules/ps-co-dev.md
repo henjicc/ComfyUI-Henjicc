@@ -14,10 +14,10 @@
 ## 跨仓契约同步原则
 
 1. **协议单一事实来源**：涉及以下变更时，必须同步检查并更新两仓，禁止只改一端留下协议漂移：
-   - `/henjicc/ps/capabilities`、`blobs`、`workflows`、`preflight`、`output` 路径、请求头与 JSON Schema；
+   - `/henjicc/ps/capabilities`、`runtime`、`blobs`、`workflows`、`preflight`、`output`、`jobs/{prompt_id}/cancel`、`telemetry` 路径、请求头与 JSON Schema；
    - `HenjiccLayerInput` / `HenjiccOutput` 节点输入输出端口语义、类型约束与默认值；
    - 工作流可同步性判定（仅放行图片/遮罩/SVG 矢量输出工作流；视频、音频、3D 模型工作流在两端一致拦截）；
-   - 安全与鉴权边界（本机/局域网兼容 UXP 请求头并防跨站 CSRF；非局域网强制校验环境变量 `HENJICC_PS_TOKEN` Bearer 凭据）。
+   - 安全与鉴权边界（普通路由对本机/局域网兼容 UXP 请求头并防跨站 CSRF，非局域网强制校验环境变量 `HENJICC_PS_TOKEN` Bearer 凭据；只读运行时路径探测 `/henjicc/ps/runtime` 仅放行严格回环地址 + `localhost`/回环 `Host` 或有效 `HENJICC_PS_TOKEN` Bearer 令牌，拒绝未认证局域网访问）。
 2. **保持 ComfyUI 自由度，不写死模型与配方**：节点与同步分析器按工作流实际连线与 widget 动态声明输入输出，不写死具体模型、采样器组合或个人工作流配方。
 3. **跨仓分别提交与精准测试**：
    - 两仓改动各自做显式路径暂存、按各自规则编写提交信息并分别推送，不在一仓中复制另一仓源码。
