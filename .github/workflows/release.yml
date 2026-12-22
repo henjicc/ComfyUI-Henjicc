@@ -194,6 +194,9 @@ jobs:
           if [ -f release-assets/comfyui-latest.js ]; then
             cp release-assets/comfyui-latest.js "$stage/comfyui-latest.js"
           fi
+          if [ -f "$RUNNER_TEMP/alias-assets/ComfyUI-Henjicc.zip" ]; then
+            cp "$RUNNER_TEMP/alias-assets/ComfyUI-Henjicc.zip" "$stage/ComfyUI-Henjicc.zip"
+          fi
 
           umask 077
           ssh_dir="$(mktemp -d)"
