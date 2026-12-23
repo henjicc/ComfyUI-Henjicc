@@ -37,3 +37,51 @@ jobs:
         run: |
           python -m unittest tests.test_release_tooling -v
           node --test tests/release-manifest.test.mjs
+
+  bridge-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out ComfyUI host
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: comfyanonymous/ComfyUI
+          ref: 81ede5430d11d1b4020e8bf0d84fbf990896696e # v0.49.0
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: custom_nodes/ComfyUI-Henjicc
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Run workflow analyzer tests
+        working-directory: custom_nodes/ComfyUI-Henjicc
+        run: node --test tests/ps-graph-analyzer.test.mjs
+
+      - name: Install ComfyUI dependencies (CPU)
+        run: |
+          pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+
+      # 托管 runner 没有 GPU；ComfyUI 默认探测 CUDA 会直接抛错，须在导入前切到 CPU 模式。
+      - name: Run bridge and Photoshop node tests
+        working-directory: custom_nodes/ComfyUI-Henjicc
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -c "
+          import unittest
+          from comfy.cli_args import args
+          args.cpu = True
+          unittest.main(module=None, argv=['unittest', 'tests.test_ps_bridge', 'tests.test_ps_nodes'])
+          "
