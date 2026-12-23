@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Photoshop 工作流同步
+
+- 批量数量类参数（`batch_size`、`batch_count`、`num_images`、`image_count`）不再出现在 Photoshop 参数面板，统一由面板底部的出图数量控制。
+
 ## [0.1.7] - 2026-12-22
 
 ### 国内源站稳定版压缩包同步

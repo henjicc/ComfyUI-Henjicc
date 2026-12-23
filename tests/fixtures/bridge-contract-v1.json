@@ -1,0 +1,2401 @@
+{
+  "protocolVersion": 1,
+  "routePrefix": "/henjicc/ps",
+  "headers": [
+    "X-Henjicc-Format",
+    "X-Henjicc-Width",
+    "X-Henjicc-Height",
+    "X-Henjicc-Sha256",
+    "X-Henjicc-Input-Path"
+  ],
+  "workflowCategories": [
+    "edit",
+    "erase",
+    "generate",
+    "tool",
+    "upscale"
+  ],
+  "outputRoles": [
+    "edit_result",
+    "generated_layer",
+    "rgba_cutout",
+    "ps_mask",
+    "ps_selection",
+    "layer_stack",
+    "svg_vector"
+  ],
+  "blendModes": [
+    "normal",
+    "multiply",
+    "screen",
+    "overlay",
+    "softLight",
+    "hardLight",
+    "colorDodge",
+    "linearDodge",
+    "colorBurn",
+    "linearBurn",
+    "darken",
+    "lighten",
+    "difference",
+    "exclusion",
+    "hue",
+    "saturation",
+    "color",
+    "luminosity"
+  ],
+  "postProcessModes": [
+    "auto",
+    "align_and_blend",
+    "pixel_exact",
+    "raw"
+  ],
+  "cases": [
+    {
+      "name": "flux text-to-image",
+      "prompt": {
+        "1": {
+          "class_type": "UNETLoader",
+          "inputs": {
+            "unet_name": "flux1-dev.safetensors",
+            "weight_dtype": "fp8_e4m3fn"
+          }
+        },
+        "2": {
+          "class_type": "LoraLoaderModelOnly",
+          "inputs": {
+            "model": [
+              "1",
+              0
+            ],
+            "lora_name": "film_grain.safetensors",
+            "strength_model": 0.75
+          }
+        },
+        "3": {
+          "class_type": "DualCLIPLoader",
+          "inputs": {
+            "clip_name1": "t5xxl_fp8.safetensors",
+            "clip_name2": "clip_l.safetensors",
+            "type": "flux"
+          }
+        },
+        "4": {
+          "class_type": "PrimitiveStringMultiline",
+          "inputs": {
+            "value": "a sunlit mountain cabin"
+          },
+          "_meta": {
+            "title": "Prompt"
+          }
+        },
+        "5": {
+          "class_type": "CLIPTextEncode",
+          "inputs": {
+            "text": [
+              "4",
+              0
+            ],
+            "clip": [
+              "3",
+              0
+            ]
+          }
+        },
+        "6": {
+          "class_type": "FluxGuidance",
+          "inputs": {
+            "conditioning": [
+              "5",
+              0
+            ],
+            "guidance": [
+              "15",
+              0
+            ]
+          }
+        },
+        "7": {
+          "class_type": "BasicGuider",
+          "inputs": {
+            "model": [
+              "2",
+              0
+            ],
+            "conditioning": [
+              "6",
+              0
+            ]
+          }
+        },
+        "8": {
+          "class_type": "EmptySD3LatentImage",
+          "inputs": {
+            "width": 1024,
+            "height": 1024,
+            "batch_size": 1
+          }
+        },
+        "9": {
+          "class_type": "RandomNoise",
+          "inputs": {
+            "noise_seed": 123456
+          }
+        },
+        "10": {
+          "class_type": "SamplerCustomAdvanced",
+          "inputs": {
+            "noise": [
+              "9",
+              0
+            ],
+            "guider": [
+              "7",
+              0
+            ],
+            "sampler": [
+              "11",
+              0
+            ],
+            "sigmas": [
+              "12",
+              0
+            ],
+            "latent_image": [
+              "8",
+              0
+            ]
+          }
+        },
+        "11": {
+          "class_type": "KSamplerSelect",
+          "inputs": {
+            "sampler_name": "euler"
+          }
+        },
+        "12": {
+          "class_type": "BasicScheduler",
+          "inputs": {
+            "model": [
+              "2",
+              0
+            ],
+            "scheduler": "simple",
+            "steps": 20,
+            "denoise": 1
+          }
+        },
+        "13": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "ae.safetensors"
+          }
+        },
+        "14": {
+          "class_type": "VAEDecode",
+          "inputs": {
+            "samples": [
+              "10",
+              0
+            ],
+            "vae": [
+              "13",
+              0
+            ]
+          }
+        },
+        "15": {
+          "class_type": "PrimitiveFloat",
+          "inputs": {
+            "value": 3.5
+          },
+          "_meta": {
+            "title": "Guidance"
+          }
+        },
+        "16": {
+          "class_type": "PreviewImage",
+          "inputs": {
+            "images": [
+              "14",
+              0
+            ]
+          },
+          "_meta": {
+            "title": "Debug Preview"
+          }
+        },
+        "17": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "14",
+              0
+            ],
+            "filename_prefix": "flux_out"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "generate",
+        "bindingSource": "auto",
+        "contentHash": "103dbf255a34b6c1a0ea40677a8559d9e94541cd6846b6ce00a15922642e1ecc",
+        "requirements": {
+          "nodeClasses": [
+            "BasicGuider",
+            "BasicScheduler",
+            "CLIPTextEncode",
+            "DualCLIPLoader",
+            "EmptySD3LatentImage",
+            "FluxGuidance",
+            "KSamplerSelect",
+            "LoraLoaderModelOnly",
+            "PreviewImage",
+            "PrimitiveFloat",
+            "PrimitiveStringMultiline",
+            "RandomNoise",
+            "SamplerCustomAdvanced",
+            "SaveImage",
+            "UNETLoader",
+            "VAEDecode",
+            "VAELoader"
+          ],
+          "modelRefs": [
+            {
+              "classType": "DualCLIPLoader",
+              "field": "clip_name1",
+              "value": "t5xxl_fp8.safetensors"
+            },
+            {
+              "classType": "DualCLIPLoader",
+              "field": "clip_name2",
+              "value": "clip_l.safetensors"
+            },
+            {
+              "classType": "LoraLoaderModelOnly",
+              "field": "lora_name",
+              "value": "film_grain.safetensors"
+            },
+            {
+              "classType": "UNETLoader",
+              "field": "unet_name",
+              "value": "flux1-dev.safetensors"
+            },
+            {
+              "classType": "VAELoader",
+              "field": "vae_name",
+              "value": "ae.safetensors"
+            }
+          ]
+        },
+        "binding": {
+          "inputs": {
+            "prompt": {
+              "nodeId": "4",
+              "field": "value",
+              "kind": "text"
+            },
+            "size": {
+              "widthTarget": {
+                "nodeId": "8",
+                "field": "width"
+              },
+              "heightTarget": {
+                "nodeId": "8",
+                "field": "height"
+              },
+              "multipleOf": 16
+            },
+            "seeds": [
+              {
+                "nodeId": "9",
+                "field": "noise_seed",
+                "mode": "randomize"
+              }
+            ]
+          },
+          "params": [
+            {
+              "id": "node_12_denoise",
+              "nodeId": "12",
+              "field": "denoise",
+              "label": "Denoise",
+              "placement": "advanced",
+              "type": "slider",
+              "defaultValue": 1,
+              "min": 0,
+              "max": 1,
+              "step": 0.05
+            },
+            {
+              "id": "node_2_lora_name",
+              "nodeId": "2",
+              "field": "lora_name",
+              "label": "LoRA",
+              "placement": "advanced",
+              "type": "picker",
+              "defaultValue": "film_grain.safetensors",
+              "options": [
+                {
+                  "value": "film_grain.safetensors",
+                  "label": "film_grain.safetensors"
+                }
+              ],
+              "dynamicEnum": {
+                "classType": "LoraLoaderModelOnly",
+                "inputName": "lora_name"
+              }
+            },
+            {
+              "id": "node_2_strength_model",
+              "nodeId": "2",
+              "field": "strength_model",
+              "label": "LoRA Strength",
+              "placement": "advanced",
+              "type": "slider",
+              "defaultValue": 0.75,
+              "min": -2,
+              "max": 2,
+              "step": 0.05
+            },
+            {
+              "id": "node_15_value",
+              "nodeId": "15",
+              "field": "value",
+              "label": "Guidance",
+              "placement": "advanced",
+              "type": "number",
+              "defaultValue": 3.5
+            }
+          ],
+          "outputs": [
+            {
+              "nodeId": "17",
+              "role": "generated_layer",
+              "postProcess": "auto"
+            }
+          ],
+          "cropStitch": {
+            "enabled": false,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "sdxl inpaint",
+      "prompt": {
+        "1": {
+          "class_type": "CheckpointLoaderSimple",
+          "inputs": {
+            "ckpt_name": "sd_xl_base_1.0.safetensors"
+          }
+        },
+        "2": {
+          "class_type": "CLIPTextEncode",
+          "inputs": {
+            "text": "a red fox",
+            "clip": [
+              "1",
+              1
+            ]
+          }
+        },
+        "3": {
+          "class_type": "CLIPTextEncode",
+          "inputs": {
+            "text": "blurry, artifacts",
+            "clip": [
+              "1",
+              1
+            ]
+          }
+        },
+        "4": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "canvas.png"
+          }
+        },
+        "5": {
+          "class_type": "GrowMask",
+          "inputs": {
+            "mask": [
+              "4",
+              1
+            ],
+            "expand": 8,
+            "tapered_corners": true
+          }
+        },
+        "6": {
+          "class_type": "VAEEncodeForInpaint",
+          "inputs": {
+            "pixels": [
+              "4",
+              0
+            ],
+            "vae": [
+              "1",
+              2
+            ],
+            "mask": [
+              "5",
+              0
+            ],
+            "grow_mask_by": 6
+          }
+        },
+        "7": {
+          "class_type": "KSampler",
+          "inputs": {
+            "model": [
+              "1",
+              0
+            ],
+            "positive": [
+              "2",
+              0
+            ],
+            "negative": [
+              "3",
+              0
+            ],
+            "latent_image": [
+              "6",
+              0
+            ],
+            "seed": 42,
+            "steps": 25,
+            "cfg": 7,
+            "sampler_name": "dpmpp_2m",
+            "scheduler": "karras",
+            "denoise": 0.8
+          }
+        },
+        "8": {
+          "class_type": "VAEDecode",
+          "inputs": {
+            "samples": [
+              "7",
+              0
+            ],
+            "vae": [
+              "1",
+              2
+            ]
+          }
+        },
+        "9": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "8",
+              0
+            ],
+            "filename_prefix": "inpaint"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "edit",
+        "bindingSource": "auto",
+        "contentHash": "5ae4677d31c22eb1bad2c70533c2e62090f9538af8a31ba9772a16d1087a3bcd",
+        "requirements": {
+          "nodeClasses": [
+            "CLIPTextEncode",
+            "CheckpointLoaderSimple",
+            "GrowMask",
+            "KSampler",
+            "LoadImage",
+            "SaveImage",
+            "VAEDecode",
+            "VAEEncodeForInpaint"
+          ],
+          "modelRefs": [
+            {
+              "classType": "CheckpointLoaderSimple",
+              "field": "ckpt_name",
+              "value": "sd_xl_base_1.0.safetensors"
+            }
+          ]
+        },
+        "binding": {
+          "inputs": {
+            "prompt": {
+              "nodeId": "2",
+              "field": "text",
+              "kind": "text"
+            },
+            "negativePrompt": {
+              "nodeId": "3",
+              "field": "text"
+            },
+            "sourceImage": {
+              "nodeId": "4",
+              "field": "image",
+              "kind": "load_image"
+            },
+            "mask": {
+              "nodeId": "4",
+              "field": "image",
+              "kind": "load_image_alpha"
+            },
+            "seeds": [
+              {
+                "nodeId": "7",
+                "field": "seed",
+                "mode": "randomize"
+              }
+            ]
+          },
+          "params": [
+            {
+              "id": "node_7_denoise",
+              "nodeId": "7",
+              "field": "denoise",
+              "label": "Denoise",
+              "placement": "primary",
+              "type": "slider",
+              "defaultValue": 0.8,
+              "min": 0,
+              "max": 1,
+              "step": 0.05
+            }
+          ],
+          "outputs": [
+            {
+              "nodeId": "9",
+              "role": "edit_result",
+              "postProcess": "auto"
+            }
+          ],
+          "cropStitch": {
+            "enabled": true,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "upscale only",
+      "prompt": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "in.png"
+          }
+        },
+        "2": {
+          "class_type": "UpscaleModelLoader",
+          "inputs": {
+            "model_name": "4x-UltraSharp.pth"
+          }
+        },
+        "3": {
+          "class_type": "ImageUpscaleWithModel",
+          "inputs": {
+            "upscale_model": [
+              "2",
+              0
+            ],
+            "image": [
+              "1",
+              0
+            ]
+          }
+        },
+        "4": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "3",
+              0
+            ],
+            "filename_prefix": "upscaled"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "upscale",
+        "bindingSource": "auto",
+        "contentHash": "bf79b61c85072f820d05d8982c5fc6778d1148858d65c641b572f27e3a4b2b54",
+        "requirements": {
+          "nodeClasses": [
+            "ImageUpscaleWithModel",
+            "LoadImage",
+            "SaveImage",
+            "UpscaleModelLoader"
+          ],
+          "modelRefs": [
+            {
+              "classType": "UpscaleModelLoader",
+              "field": "model_name",
+              "value": "4x-UltraSharp.pth"
+            }
+          ]
+        },
+        "binding": {
+          "inputs": {
+            "sourceImage": {
+              "nodeId": "1",
+              "field": "image",
+              "kind": "load_image"
+            }
+          },
+          "params": [],
+          "outputs": [
+            {
+              "nodeId": "4",
+              "role": "generated_layer",
+              "postProcess": "pixel_exact"
+            }
+          ],
+          "cropStitch": {
+            "enabled": false,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "background removal with mask preview",
+      "prompt": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "portrait.png"
+          }
+        },
+        "2": {
+          "class_type": "RMBG",
+          "inputs": {
+            "image": [
+              "1",
+              0
+            ],
+            "model": "RMBG-2.0"
+          }
+        },
+        "3": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "2",
+              0
+            ],
+            "filename_prefix": "cutout"
+          }
+        },
+        "4": {
+          "class_type": "MaskPreview",
+          "inputs": {
+            "mask": [
+              "2",
+              1
+            ]
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 2
+      },
+      "expected": {
+        "category": "edit",
+        "bindingSource": "auto",
+        "contentHash": "6218d390d9a8d4fc458051dceb22b84915e8be6f12ff4a88a8c0c7da844b8718",
+        "requirements": {
+          "nodeClasses": [
+            "LoadImage",
+            "MaskPreview",
+            "RMBG",
+            "SaveImage"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {
+            "sourceImage": {
+              "nodeId": "1",
+              "field": "image",
+              "kind": "load_image"
+            }
+          },
+          "params": [],
+          "outputs": [
+            {
+              "nodeId": "3",
+              "role": "rgba_cutout",
+              "postProcess": "pixel_exact"
+            },
+            {
+              "nodeId": "4",
+              "role": "ps_mask",
+              "postProcess": "pixel_exact"
+            }
+          ],
+          "cropStitch": {
+            "enabled": true,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "layer inputs",
+      "prompt": {
+        "1": {
+          "class_type": "HenjiccLayerInput",
+          "inputs": {
+            "image": "",
+            "role_name": "Foreground",
+            "required": true
+          }
+        },
+        "2": {
+          "class_type": "HenjiccLayerInput",
+          "inputs": {
+            "image": "",
+            "role_name": "Background",
+            "required": false
+          }
+        },
+        "3": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "style.png"
+          }
+        },
+        "4": {
+          "class_type": "IPAdapterApply",
+          "inputs": {
+            "image": [
+              "3",
+              0
+            ]
+          }
+        },
+        "5": {
+          "class_type": "KSampler",
+          "inputs": {
+            "seed": 7,
+            "steps": 20,
+            "cfg": 6.5,
+            "denoise": 0.65
+          }
+        },
+        "6": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "5",
+              0
+            ],
+            "filename_prefix": "comp"
+          }
+        }
+      },
+      "objectInfo": {
+        "KSampler": {
+          "input": {
+            "required": {
+              "cfg": [
+                "FLOAT",
+                {
+                  "min": 1,
+                  "max": 20,
+                  "step": 0.5
+                }
+              ]
+            }
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "generate",
+        "bindingSource": "contract_nodes",
+        "contentHash": "d5d9379fcc6ff2f6603df68a085bdce5e87b07e40d3304e45c4ef6952fc298c9",
+        "requirements": {
+          "nodeClasses": [
+            "HenjiccLayerInput",
+            "IPAdapterApply",
+            "KSampler",
+            "LoadImage",
+            "SaveImage"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {
+            "layers": [
+              {
+                "id": "foreground",
+                "nodeId": "1",
+                "field": "image",
+                "label": "Foreground",
+                "required": true
+              },
+              {
+                "id": "background",
+                "nodeId": "2",
+                "field": "image",
+                "label": "Background",
+                "required": false
+              }
+            ],
+            "referenceImages": [
+              {
+                "nodeId": "3",
+                "field": "image",
+                "kind": "load_image",
+                "maxCount": 1
+              }
+            ],
+            "seeds": [
+              {
+                "nodeId": "5",
+                "field": "seed",
+                "mode": "randomize"
+              }
+            ]
+          },
+          "params": [
+            {
+              "id": "node_5_denoise",
+              "nodeId": "5",
+              "field": "denoise",
+              "label": "Denoise",
+              "placement": "advanced",
+              "type": "slider",
+              "defaultValue": 0.65,
+              "min": 0,
+              "max": 1,
+              "step": 0.05
+            }
+          ],
+          "outputs": [
+            {
+              "nodeId": "6",
+              "role": "generated_layer",
+              "postProcess": "auto"
+            }
+          ],
+          "cropStitch": {
+            "enabled": false,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "audio output",
+      "prompt": {
+        "1": {
+          "class_type": "HenjiccAudioMix",
+          "inputs": {}
+        },
+        "2": {
+          "class_type": "SaveAudio",
+          "inputs": {
+            "audio": [
+              "1",
+              0
+            ]
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": false,
+        "mediaKind": "audio",
+        "reason": "audio_output",
+        "nonImageNodeIds": [
+          "2"
+        ],
+        "imageOutputCount": 0
+      },
+      "expected": null
+    },
+    {
+      "name": "custom video sink from object_info",
+      "prompt": {
+        "1": {
+          "class_type": "CustomMp4Sink",
+          "inputs": {
+            "clip": [
+              "0",
+              0
+            ]
+          }
+        }
+      },
+      "objectInfo": {
+        "CustomMp4Sink": {
+          "output_node": true,
+          "input": {
+            "required": {
+              "clip": [
+                "VIDEO"
+              ]
+            }
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": false,
+        "mediaKind": "video",
+        "reason": "video_output",
+        "nonImageNodeIds": [
+          "1"
+        ],
+        "imageOutputCount": 0
+      },
+      "expected": null
+    },
+    {
+      "name": "multi reference edit with switch",
+      "prompt": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "src.png"
+          }
+        },
+        "2": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "ref.png"
+          }
+        },
+        "3": {
+          "class_type": "Ideogram46MagicPrompt",
+          "inputs": {
+            "prompt": "Warm bookstore background",
+            "seed": 42,
+            "images.image1": [
+              "1",
+              0
+            ],
+            "images.image2": [
+              "2",
+              0
+            ]
+          }
+        },
+        "4": {
+          "class_type": "ComfySwitchNode",
+          "inputs": {
+            "switch": true,
+            "on_true": [
+              "3",
+              0
+            ],
+            "on_false": "fallback"
+          }
+        },
+        "5": {
+          "class_type": "CLIPTextEncode",
+          "inputs": {
+            "text": [
+              "4",
+              0
+            ],
+            "clip": [
+              "10",
+              0
+            ]
+          }
+        },
+        "6": {
+          "class_type": "ReferenceMultiLatent",
+          "inputs": {
+            "positive": [
+              "5",
+              0
+            ],
+            "images.image0": [
+              "1",
+              0
+            ],
+            "images.image1": [
+              "2",
+              0
+            ]
+          }
+        },
+        "7": {
+          "class_type": "EmptyFlux2LatentImage",
+          "inputs": {
+            "width": 1024,
+            "height": 1024,
+            "batch_size": 1
+          }
+        },
+        "8": {
+          "class_type": "Ideogram4Scheduler",
+          "inputs": {
+            "width": 1024,
+            "height": 1024
+          }
+        },
+        "9": {
+          "class_type": "SamplerCustomAdvanced",
+          "inputs": {
+            "guider": [
+              "11",
+              0
+            ],
+            "sigmas": [
+              "8",
+              0
+            ],
+            "latent_image": [
+              "7",
+              0
+            ]
+          }
+        },
+        "10": {
+          "class_type": "CLIPLoader",
+          "inputs": {
+            "clip_name": "qwen3vl_8b.safetensors",
+            "type": "ideogram4"
+          }
+        },
+        "11": {
+          "class_type": "BasicGuider",
+          "inputs": {
+            "conditioning": [
+              "6",
+              0
+            ]
+          }
+        },
+        "12": {
+          "class_type": "Ideogram46Snapback",
+          "inputs": {
+            "image": [
+              "9",
+              0
+            ],
+            "reference": [
+              "1",
+              0
+            ],
+            "mask": [
+              "1",
+              1
+            ]
+          }
+        },
+        "13": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "12",
+              0
+            ],
+            "filename_prefix": "ideo"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "edit",
+        "bindingSource": "auto",
+        "contentHash": "76333dac75da30a80527b463231ac1b11a6ab31bc4bd0d8aaa00bb58e5c02398",
+        "requirements": {
+          "nodeClasses": [
+            "BasicGuider",
+            "CLIPLoader",
+            "CLIPTextEncode",
+            "ComfySwitchNode",
+            "EmptyFlux2LatentImage",
+            "Ideogram46MagicPrompt",
+            "Ideogram46Snapback",
+            "Ideogram4Scheduler",
+            "LoadImage",
+            "ReferenceMultiLatent",
+            "SamplerCustomAdvanced",
+            "SaveImage"
+          ],
+          "modelRefs": [
+            {
+              "classType": "CLIPLoader",
+              "field": "clip_name",
+              "value": "qwen3vl_8b.safetensors"
+            }
+          ]
+        },
+        "binding": {
+          "inputs": {
+            "prompt": {
+              "nodeId": "3",
+              "field": "prompt",
+              "kind": "text"
+            },
+            "sourceImage": {
+              "nodeId": "1",
+              "field": "image",
+              "kind": "load_image"
+            },
+            "mask": {
+              "nodeId": "1",
+              "field": "image",
+              "kind": "load_image_alpha"
+            },
+            "referenceImages": [
+              {
+                "nodeId": "2",
+                "field": "image",
+                "kind": "load_image",
+                "maxCount": 1
+              }
+            ],
+            "size": {
+              "widthTarget": {
+                "nodeId": "7",
+                "field": "width"
+              },
+              "heightTarget": {
+                "nodeId": "7",
+                "field": "height"
+              },
+              "multipleOf": 32
+            },
+            "seeds": [
+              {
+                "nodeId": "3",
+                "field": "seed",
+                "mode": "randomize"
+              }
+            ]
+          },
+          "params": [],
+          "outputs": [
+            {
+              "nodeId": "13",
+              "role": "edit_result",
+              "postProcess": "auto"
+            }
+          ],
+          "cropStitch": {
+            "enabled": true,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "dual mode super loader",
+      "prompt": {
+        "1": {
+          "class_type": "HenjiccSuperLoader",
+          "inputs": {
+            "media": "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[]}"
+          }
+        },
+        "2": {
+          "class_type": "ComfySwitchNode",
+          "inputs": {
+            "switch": [
+              "1",
+              2
+            ],
+            "on_true": [
+              "3",
+              0
+            ],
+            "on_false": [
+              "4",
+              0
+            ]
+          }
+        },
+        "3": {
+          "class_type": "EmptyFlux2LatentImage",
+          "inputs": {
+            "width": 1024,
+            "height": 1024
+          }
+        },
+        "4": {
+          "class_type": "EmptyFlux2LatentImage",
+          "inputs": {
+            "width": 1024,
+            "height": 1024
+          }
+        },
+        "5": {
+          "class_type": "TextEncodeQwenImage21",
+          "inputs": {
+            "prompt": [
+              "1",
+              1
+            ],
+            "negative_prompt": "blurry",
+            "images.image_1": [
+              "1",
+              5
+            ],
+            "images.image_2": [
+              "2b",
+              0
+            ]
+          }
+        },
+        "6": {
+          "class_type": "KSampler",
+          "inputs": {
+            "positive": [
+              "5",
+              0
+            ],
+            "negative": [
+              "5",
+              1
+            ],
+            "latent_image": [
+              "2",
+              0
+            ],
+            "seed": 1,
+            "denoise": 1
+          }
+        },
+        "7": {
+          "class_type": "HenjiccOutput",
+          "inputs": {
+            "images": [
+              "6",
+              0
+            ],
+            "output_mode": "edit_result"
+          }
+        },
+        "2b": {
+          "class_type": "HenjiccQwenReferenceList",
+          "inputs": {
+            "media": [
+              "1",
+              0
+            ],
+            "reference_megapixels": 1,
+            "alignment": "32"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "edit",
+        "bindingSource": "contract_nodes",
+        "contentHash": "9439a86c347861a5bcd077f5e11a711f61cb54f789af1114c5266f6ba8832ec9",
+        "requirements": {
+          "nodeClasses": [
+            "ComfySwitchNode",
+            "EmptyFlux2LatentImage",
+            "HenjiccOutput",
+            "HenjiccQwenReferenceList",
+            "HenjiccSuperLoader",
+            "KSampler",
+            "TextEncodeQwenImage21"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {
+            "prompt": {
+              "nodeId": "1",
+              "field": "media",
+              "kind": "super_loader"
+            },
+            "sourceImage": {
+              "nodeId": "1",
+              "field": "media",
+              "kind": "super_loader"
+            },
+            "referenceImages": [
+              {
+                "nodeId": "1",
+                "field": "media",
+                "kind": "super_loader",
+                "maxCount": 16
+              }
+            ],
+            "negativePrompt": {
+              "nodeId": "5",
+              "field": "negative_prompt"
+            },
+            "size": {
+              "widthTarget": {
+                "nodeId": "3",
+                "field": "width"
+              },
+              "heightTarget": {
+                "nodeId": "3",
+                "field": "height"
+              },
+              "multipleOf": 32,
+              "referenceSizeTarget": {
+                "nodeId": "2b",
+                "field": "reference_megapixels",
+                "kind": "megapixels"
+              }
+            },
+            "seeds": [
+              {
+                "nodeId": "6",
+                "field": "seed",
+                "mode": "randomize"
+              }
+            ]
+          },
+          "params": [
+            {
+              "id": "node_6_denoise",
+              "nodeId": "6",
+              "field": "denoise",
+              "label": "Denoise",
+              "placement": "primary",
+              "type": "slider",
+              "defaultValue": 1,
+              "min": 0,
+              "max": 1,
+              "step": 0.05
+            }
+          ],
+          "outputs": [
+            {
+              "nodeId": "7",
+              "role": "edit_result"
+            }
+          ],
+          "cropStitch": {
+            "enabled": true,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "qwen edit with resolution board",
+      "prompt": {
+        "1": {
+          "class_type": "HenjiccSuperLoader",
+          "inputs": {
+            "media": "{\"version\":1,\"profile\":\"qwen\",\"items\":[{\"id\":\"src\",\"path\":\"hero.png\"}],\"prompt\":[\"make it golden hour\"],\"mask_path\":\"henjicc/ps/mask.png\",\"invert_mask\":false,\"_output_names\":[\"media\",\"prompt\",\"preset\",\"primary_image\",\"primary_mask\"]}"
+          }
+        },
+        "2": {
+          "class_type": "HenjiccResolutionBoard",
+          "inputs": {
+            "mode": "preset",
+            "profile": "qwen21",
+            "width": 1024,
+            "height": 1024,
+            "megapixels": 4.2,
+            "fit": true,
+            "preset": [
+              "1",
+              2
+            ],
+            "alignment": "16"
+          }
+        },
+        "3": {
+          "class_type": "TextEncodeQwenImageEditPlus",
+          "inputs": {
+            "prompt": [
+              "1",
+              1
+            ],
+            "image1": [
+              "1",
+              3
+            ],
+            "images": [
+              "2b",
+              0
+            ]
+          }
+        },
+        "4": {
+          "class_type": "KSampler",
+          "inputs": {
+            "positive": [
+              "3",
+              0
+            ],
+            "seed": 99,
+            "denoise": 0.95
+          }
+        },
+        "5": {
+          "class_type": "HenjiccOutput",
+          "inputs": {
+            "images": [
+              "4",
+              0
+            ],
+            "mask": [
+              "1",
+              4
+            ],
+            "layer_name": "Qwen Edit Result",
+            "output_mode": "edit_result",
+            "output_mode.post_process": "align_and_blend",
+            "output_mode.blend_mode": "softLight",
+            "output_mode.opacity": 85,
+            "output_mode.save_to_disk": false
+          }
+        },
+        "2b": {
+          "class_type": "HenjiccQwenReferenceList",
+          "inputs": {
+            "media": [
+              "1",
+              0
+            ],
+            "reference_megapixels": 1,
+            "alignment": "32"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "edit",
+        "bindingSource": "contract_nodes",
+        "contentHash": "946bc84e1b50068c4fce865a44ad27e04ea38d794fcefdad881a4d746d909ce1",
+        "requirements": {
+          "nodeClasses": [
+            "HenjiccOutput",
+            "HenjiccQwenReferenceList",
+            "HenjiccResolutionBoard",
+            "HenjiccSuperLoader",
+            "KSampler",
+            "TextEncodeQwenImageEditPlus"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {
+            "prompt": {
+              "nodeId": "1",
+              "field": "media",
+              "kind": "super_loader"
+            },
+            "sourceImage": {
+              "nodeId": "1",
+              "field": "media",
+              "kind": "super_loader"
+            },
+            "mask": {
+              "nodeId": "1",
+              "field": "media",
+              "kind": "super_loader"
+            },
+            "referenceImages": [
+              {
+                "nodeId": "1",
+                "field": "media",
+                "kind": "super_loader",
+                "maxCount": 10
+              }
+            ],
+            "size": {
+              "superLoaderNodeId": "1",
+              "multipleOf": 32,
+              "resolutionBoardNodeId": "2",
+              "widthTarget": {
+                "nodeId": "2",
+                "field": "width"
+              },
+              "heightTarget": {
+                "nodeId": "2",
+                "field": "height"
+              },
+              "megapixels": 4.2,
+              "referenceSizeTarget": {
+                "nodeId": "2b",
+                "field": "reference_megapixels",
+                "kind": "megapixels"
+              }
+            },
+            "seeds": [
+              {
+                "nodeId": "4",
+                "field": "seed",
+                "mode": "randomize"
+              }
+            ]
+          },
+          "params": [
+            {
+              "id": "node_4_denoise",
+              "nodeId": "4",
+              "field": "denoise",
+              "label": "Denoise",
+              "placement": "primary",
+              "type": "slider",
+              "defaultValue": 0.95,
+              "min": 0,
+              "max": 1,
+              "step": 0.05
+            }
+          ],
+          "outputs": [
+            {
+              "nodeId": "5",
+              "role": "edit_result",
+              "layerName": "Qwen Edit Result",
+              "blendMode": "softLight",
+              "opacity": 85,
+              "postProcess": "align_and_blend"
+            }
+          ],
+          "cropStitch": {
+            "enabled": true,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "batch fields hidden",
+      "prompt": {
+        "1": {
+          "class_type": "EmptyLatentImage",
+          "inputs": {
+            "width": 1024,
+            "height": 1024,
+            "batch_size": [
+              "10",
+              0
+            ]
+          }
+        },
+        "2": {
+          "class_type": "CustomBatchNode",
+          "inputs": {
+            "batch_count": [
+              "11",
+              0
+            ],
+            "num_images": [
+              "12",
+              0
+            ],
+            "Image_Count": [
+              "13",
+              0
+            ],
+            "guidance": [
+              "14",
+              0
+            ]
+          }
+        },
+        "3": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "2",
+              0
+            ],
+            "filename_prefix": "out"
+          }
+        },
+        "10": {
+          "class_type": "PrimitiveInt",
+          "inputs": {
+            "value": 2
+          },
+          "_meta": {
+            "title": "Batch Size"
+          }
+        },
+        "11": {
+          "class_type": "PrimitiveInt",
+          "inputs": {
+            "value": 3
+          }
+        },
+        "12": {
+          "class_type": "PrimitiveNode",
+          "inputs": {
+            "value": 4
+          }
+        },
+        "13": {
+          "class_type": "INTConstant",
+          "inputs": {
+            "value": 2
+          }
+        },
+        "14": {
+          "class_type": "PrimitiveFloat",
+          "inputs": {
+            "value": 3.5
+          },
+          "_meta": {
+            "title": "Guidance"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "generate",
+        "bindingSource": "auto",
+        "contentHash": "e0a90c59bf3a46d0d362307c15e0badf5a824ccba36d9e44f7f3bfea87d62f61",
+        "requirements": {
+          "nodeClasses": [
+            "CustomBatchNode",
+            "EmptyLatentImage",
+            "INTConstant",
+            "PrimitiveFloat",
+            "PrimitiveInt",
+            "PrimitiveNode",
+            "SaveImage"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {
+            "size": {
+              "widthTarget": {
+                "nodeId": "1",
+                "field": "width"
+              },
+              "heightTarget": {
+                "nodeId": "1",
+                "field": "height"
+              },
+              "multipleOf": 8
+            }
+          },
+          "params": [
+            {
+              "id": "node_14_value",
+              "nodeId": "14",
+              "field": "value",
+              "label": "Guidance",
+              "placement": "advanced",
+              "type": "number",
+              "defaultValue": 3.5
+            }
+          ],
+          "outputs": [
+            {
+              "nodeId": "3",
+              "role": "generated_layer",
+              "postProcess": "auto"
+            }
+          ],
+          "cropStitch": {
+            "enabled": false,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "animated output",
+      "prompt": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "a.png"
+          }
+        },
+        "2": {
+          "class_type": "SaveAnimatedWEBP",
+          "inputs": {
+            "images": [
+              "1",
+              0
+            ]
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": false,
+        "mediaKind": "video",
+        "reason": "video_output",
+        "nonImageNodeIds": [
+          "2"
+        ],
+        "imageOutputCount": 0
+      },
+      "expected": null
+    },
+    {
+      "name": "3d output",
+      "prompt": {
+        "1": {
+          "class_type": "SaveGLB",
+          "inputs": {
+            "mesh": [
+              "0",
+              0
+            ]
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": false,
+        "mediaKind": "3d",
+        "reason": "3d_output",
+        "nonImageNodeIds": [
+          "1"
+        ],
+        "imageOutputCount": 0
+      },
+      "expected": null
+    },
+    {
+      "name": "no output",
+      "prompt": {
+        "1": {
+          "class_type": "CheckpointLoaderSimple",
+          "inputs": {
+            "ckpt_name": "sdxl.safetensors"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": false,
+        "mediaKind": "none",
+        "reason": "no_image_output",
+        "nonImageNodeIds": [],
+        "imageOutputCount": 0
+      },
+      "expected": null
+    },
+    {
+      "name": "text to svg",
+      "prompt": {
+        "1": {
+          "class_type": "PrimitiveStringMultiline",
+          "inputs": {
+            "value": "minimalist fox logo"
+          }
+        },
+        "2": {
+          "class_type": "RecraftV4TextToVectorNode",
+          "inputs": {
+            "prompt": [
+              "1",
+              0
+            ]
+          }
+        },
+        "3": {
+          "class_type": "SaveSVGNode",
+          "inputs": {
+            "svg": [
+              "2",
+              0
+            ],
+            "filename_prefix": "svg/fox"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "generate",
+        "bindingSource": "auto",
+        "contentHash": "9cd177e88093b1fe4401ce99ec960442b9333bb8fd8f3cc39cd5d187c914aacd",
+        "requirements": {
+          "nodeClasses": [
+            "PrimitiveStringMultiline",
+            "RecraftV4TextToVectorNode",
+            "SaveSVGNode"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {},
+          "params": [
+            {
+              "id": "node_1_value",
+              "nodeId": "1",
+              "field": "value",
+              "label": "prompt",
+              "placement": "advanced",
+              "type": "textfield",
+              "defaultValue": "minimalist fox logo"
+            }
+          ],
+          "outputs": [
+            {
+              "nodeId": "3",
+              "role": "svg_vector",
+              "postProcess": "pixel_exact"
+            }
+          ],
+          "cropStitch": {
+            "enabled": false,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "image to svg contract output",
+      "prompt": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "logo.png"
+          }
+        },
+        "2": {
+          "class_type": "RecraftVectorizeImageNode",
+          "inputs": {
+            "image": [
+              "1",
+              0
+            ]
+          }
+        },
+        "3": {
+          "class_type": "HenjiccOutput",
+          "inputs": {
+            "svg": [
+              "2",
+              0
+            ],
+            "layer_name": "Vectorized",
+            "output_mode": "svg_vector",
+            "output_mode.blend_mode": "normal",
+            "output_mode.opacity": 100,
+            "output_mode.save_to_disk": false
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "edit",
+        "bindingSource": "contract_nodes",
+        "contentHash": "04116a578e117f9611e2c16c12483e53bcdb3abed6b27b695c8cdde7fed4a045",
+        "requirements": {
+          "nodeClasses": [
+            "HenjiccOutput",
+            "LoadImage",
+            "RecraftVectorizeImageNode"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {
+            "sourceImage": {
+              "nodeId": "1",
+              "field": "image",
+              "kind": "load_image"
+            }
+          },
+          "params": [],
+          "outputs": [
+            {
+              "nodeId": "3",
+              "role": "svg_vector",
+              "layerName": "Vectorized",
+              "blendMode": "normal",
+              "opacity": 100
+            }
+          ],
+          "cropStitch": {
+            "enabled": false,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "layer stack contract output",
+      "prompt": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "scene.png"
+          }
+        },
+        "2": {
+          "class_type": "QwenLayerSplit",
+          "inputs": {
+            "image": [
+              "1",
+              0
+            ]
+          }
+        },
+        "3": {
+          "class_type": "HenjiccOutput",
+          "inputs": {
+            "images": [
+              "2",
+              0
+            ],
+            "layer_name": "Split",
+            "output_mode": "layer_stack",
+            "output_mode.layer_order": "bottom_to_top",
+            "output_mode.layer_names": "BG, FG",
+            "output_mode.blend_mode": "normal",
+            "output_mode.opacity": 100,
+            "output_mode.save_to_disk": false
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "edit",
+        "bindingSource": "contract_nodes",
+        "contentHash": "7e0508512043de6ac6aea817fa60b39651433ca48a508fc825a75b16c4b86415",
+        "requirements": {
+          "nodeClasses": [
+            "HenjiccOutput",
+            "LoadImage",
+            "QwenLayerSplit"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {
+            "sourceImage": {
+              "nodeId": "1",
+              "field": "image",
+              "kind": "load_image"
+            }
+          },
+          "params": [],
+          "outputs": [
+            {
+              "nodeId": "3",
+              "role": "layer_stack",
+              "layerName": "Split",
+              "blendMode": "normal",
+              "opacity": 100
+            }
+          ],
+          "cropStitch": {
+            "enabled": false,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "subgraph node ids",
+      "prompt": {
+        "1": {
+          "class_type": "CLIPTextEncode",
+          "inputs": {
+            "text": "a red cube",
+            "clip": [
+              "9",
+              0
+            ]
+          }
+        },
+        "58": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "57:4",
+              0
+            ]
+          }
+        },
+        "57:2": {
+          "class_type": "PrimitiveFloat",
+          "inputs": {
+            "value": 3.5
+          },
+          "_meta": {
+            "title": "Internal Guidance"
+          }
+        },
+        "57:3": {
+          "class_type": "EmptyLatentImage",
+          "inputs": {
+            "width": [
+              "57:6",
+              0
+            ],
+            "height": 768,
+            "batch_size": 1
+          }
+        },
+        "57:4": {
+          "class_type": "KSampler",
+          "inputs": {
+            "positive": [
+              "1",
+              0
+            ],
+            "latent_image": [
+              "57:3",
+              0
+            ],
+            "cfg": [
+              "57:2",
+              0
+            ],
+            "seed": 1,
+            "denoise": 1
+          }
+        },
+        "57:6": {
+          "class_type": "ComfySwitchNode",
+          "inputs": {
+            "switch": false,
+            "on_false": [
+              "57:7",
+              0
+            ],
+            "on_true": [
+              "57:8",
+              0
+            ]
+          }
+        },
+        "57:7": {
+          "class_type": "PrimitiveInt",
+          "inputs": {
+            "value": 1024
+          }
+        },
+        "57:8": {
+          "class_type": "PrimitiveInt",
+          "inputs": {
+            "value": 512
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "generate",
+        "bindingSource": "auto",
+        "contentHash": "bd2a1de5573d088ddef7a3d4e938ab2853addf4661d7c562470722740a6fb1ae",
+        "requirements": {
+          "nodeClasses": [
+            "CLIPTextEncode",
+            "ComfySwitchNode",
+            "EmptyLatentImage",
+            "KSampler",
+            "PrimitiveFloat",
+            "PrimitiveInt",
+            "SaveImage"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {
+            "prompt": {
+              "nodeId": "1",
+              "field": "text",
+              "kind": "text"
+            },
+            "size": {
+              "widthTarget": {
+                "nodeId": "57:7",
+                "field": "value"
+              },
+              "heightTarget": {
+                "nodeId": "57:3",
+                "field": "height"
+              },
+              "multipleOf": 8
+            },
+            "seeds": [
+              {
+                "nodeId": "57:4",
+                "field": "seed",
+                "mode": "randomize"
+              }
+            ]
+          },
+          "params": [
+            {
+              "id": "node_57_4_denoise",
+              "nodeId": "57:4",
+              "field": "denoise",
+              "label": "Denoise",
+              "placement": "advanced",
+              "type": "slider",
+              "defaultValue": 1,
+              "min": 0,
+              "max": 1,
+              "step": 0.05
+            }
+          ],
+          "outputs": [
+            {
+              "nodeId": "58",
+              "role": "generated_layer",
+              "postProcess": "auto"
+            }
+          ],
+          "cropStitch": {
+            "enabled": false,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "multi field super loader",
+      "prompt": {
+        "1": {
+          "class_type": "HenjiccSuperLoader",
+          "inputs": {
+            "prompt": "a red cube",
+            "negative_prompt": "",
+            "source_image": "",
+            "mask_image": "",
+            "reference_images": "",
+            "max_reference_images": 4,
+            "width": 1024,
+            "height": 1024,
+            "multiple_of": 32
+          }
+        },
+        "2": {
+          "class_type": "HenjiccOutput",
+          "inputs": {
+            "images": [
+              "1",
+              5
+            ],
+            "output_mode": "edit_result"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "edit",
+        "bindingSource": "contract_nodes",
+        "contentHash": "3b04d779df8653c257305fd8de2d5df04a5c26fbca343cd455ac5b7e260b4632",
+        "requirements": {
+          "nodeClasses": [
+            "HenjiccOutput",
+            "HenjiccSuperLoader"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {
+            "prompt": {
+              "nodeId": "1",
+              "field": "prompt",
+              "kind": "super_loader"
+            },
+            "negativePrompt": {
+              "nodeId": "1",
+              "field": "negative_prompt"
+            },
+            "sourceImage": {
+              "nodeId": "1",
+              "field": "source_image",
+              "kind": "super_loader"
+            },
+            "mask": {
+              "nodeId": "1",
+              "field": "mask_image",
+              "kind": "super_loader"
+            },
+            "referenceImages": [
+              {
+                "nodeId": "1",
+                "field": "reference_images",
+                "kind": "super_loader",
+                "maxCount": 4
+              }
+            ],
+            "size": {
+              "superLoaderNodeId": "1",
+              "widthTarget": {
+                "nodeId": "1",
+                "field": "width"
+              },
+              "heightTarget": {
+                "nodeId": "1",
+                "field": "height"
+              },
+              "multipleOf": 32
+            }
+          },
+          "params": [],
+          "outputs": [
+            {
+              "nodeId": "2",
+              "role": "edit_result"
+            }
+          ],
+          "cropStitch": {
+            "enabled": true,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "super loader without media value",
+      "prompt": {
+        "1": {
+          "class_type": "HenjiccSuperLoader",
+          "inputs": {}
+        },
+        "2": {
+          "class_type": "HenjiccOutput",
+          "inputs": {
+            "images": [
+              "1",
+              5
+            ],
+            "output_mode": "generated_layer"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "edit",
+        "bindingSource": "contract_nodes",
+        "contentHash": "ae2d77df1e6d1ef71a260b86ade3db030ffc7eca6664231a79a1152f2cda3750",
+        "requirements": {
+          "nodeClasses": [
+            "HenjiccOutput",
+            "HenjiccSuperLoader"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {
+            "sourceImage": {
+              "nodeId": "1",
+              "field": "media",
+              "kind": "super_loader"
+            }
+          },
+          "params": [],
+          "outputs": [
+            {
+              "nodeId": "2",
+              "role": "generated_layer"
+            }
+          ],
+          "cropStitch": {
+            "enabled": true,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    }
+  ]
+}

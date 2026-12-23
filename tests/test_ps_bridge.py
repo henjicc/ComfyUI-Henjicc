@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import sys
@@ -87,6 +88,43 @@ def _png_bytes(width: int, height: int, color=(10, 20, 30, 255), mode: str = "RG
     buf = BytesIO()
     Image.new(mode, (width, height), color).save(buf, format="PNG")
     return buf.getvalue()
+
+
+class TestSharedBridgeContract(unittest.TestCase):
+    """The same fixture is tested in henji-ai-ps against its own client."""
+
+    contract = json.loads(
+        (Path(__file__).parent / "fixtures" / "bridge-contract-v1.json").read_text(encoding="utf-8")
+    )
+
+    def test_protocol_constants(self):
+        contract = self.contract
+        self.assertEqual(protocol.PROTOCOL_VERSION, contract["protocolVersion"])
+        self.assertEqual(protocol.PREFIX, contract["routePrefix"])
+        self.assertEqual(
+            [
+                protocol.HEADER_FORMAT,
+                protocol.HEADER_WIDTH,
+                protocol.HEADER_HEIGHT,
+                protocol.HEADER_SHA256,
+                protocol.HEADER_INPUT_PATH,
+            ],
+            contract["headers"],
+        )
+        self.assertEqual(protocol.WORKFLOW_CATEGORIES, set(contract["workflowCategories"]))
+        self.assertEqual(protocol.OUTPUT_ROLE_SET, set(contract["outputRoles"]))
+        self.assertEqual(protocol.BLEND_MODE_SET, set(contract["blendModes"]))
+        self.assertEqual(protocol.POST_PROCESS_SET, set(contract["postProcessModes"]))
+
+    def test_content_hashes(self):
+        for case in self.contract["cases"]:
+            if case["expected"] is None:
+                continue
+            with self.subTest(case["name"]):
+                self.assertEqual(
+                    protocol.canonical_content_hash(case["prompt"], case["expected"]["binding"]),
+                    case["expected"]["contentHash"],
+                )
 
 
 class TestPsBridgeSecurity(unittest.TestCase):

@@ -976,3 +976,23 @@ test("ps-bridge registers afterLoadGraph and panel updates immediately across co
         globalThis.HTMLInputElement = prevHTMLInputElement;
     }
 });
+
+// The same fixture is tested in henji-ai-ps against its own analyzer.
+const contract = JSON.parse(
+    await readFile(path.join(REPO_ROOT, "tests/fixtures/bridge-contract-v1.json"), "utf8"),
+);
+
+test("shared bridge contract: protocol version", () => {
+    assert.equal(PROTOCOL_VERSION, contract.protocolVersion);
+});
+
+for (const entry of contract.cases) {
+    test(`shared bridge contract: ${entry.name}`, () => {
+        const options = entry.objectInfo ? { objectInfo: entry.objectInfo } : {};
+        assert.deepEqual(assessPsCompatibility(entry.prompt, options), entry.compatibility);
+        if (!entry.expected) return;
+        const pkg = analyzeComfyPrompt(entry.prompt, options);
+        const actual = Object.fromEntries(Object.keys(entry.expected).map(key => [key, pkg[key]]));
+        assert.deepEqual(JSON.parse(JSON.stringify(actual)), entry.expected);
+    });
+}

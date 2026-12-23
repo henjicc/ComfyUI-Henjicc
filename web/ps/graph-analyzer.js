@@ -1114,6 +1114,9 @@ function fieldKey(nodeId, field) {
     return `${nodeId}:${field}`;
 }
 
+// Quantity/batch-count fields are driven by the Photoshop panel's own draw slider.
+const EXCLUDED_BATCH_COUNT_FIELD_PATTERN = /^(batch_size|batch_count|num_images|image_count)$/i;
+
 function sanitizeParamId(nodeId, field) {
     const safeNode = String(nodeId).replace(/[^a-zA-Z0-9_-]/g, "_");
     const safeField = String(field).replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -1965,6 +1968,7 @@ function inferCuratedParams(graph, category, boundSpecialFields, overrides, obje
     const seen = new Set();
 
     const addParam = param => {
+        if (EXCLUDED_BATCH_COUNT_FIELD_PATTERN.test(param.field)) return;
         const key = fieldKey(param.nodeId, param.field);
         if (seen.has(key)) return;
         seen.add(key);
@@ -2058,6 +2062,7 @@ function inferCuratedParams(graph, category, boundSpecialFields, overrides, obje
                     : undefined;
         if (!valueField) continue;
         if (boundSpecialFields.has(fieldKey(nodeId, valueField))) continue;
+        if (outEdges.some(edge => EXCLUDED_BATCH_COUNT_FIELD_PATTERN.test(edge.targetField))) continue;
 
         const firstTarget = outEdges[0];
         const targetNode = graph.prompt[firstTarget.targetNodeId];
