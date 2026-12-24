@@ -523,6 +523,14 @@ class OutputNodeTests(unittest.TestCase):
                 self.assertLessEqual(loaded_inv.getpixel((2, 8))[3], 5)
                 self.assertGreaterEqual(loaded_inv.getpixel((22, 8))[3], 250)
 
+            # The host fills optional sub-inputs missing from older prompts with None
+            for legacy_mode in (
+                {"output_mode": "rgba_cutout", "invert_mask": None, "save_to_disk": False},
+                {"output_mode": "layer_stack", "layer_order": None, "layer_names": None, "save_to_disk": False},
+            ):
+                legacy = ps_nodes.HenjiccOutput.execute(output_mode=legacy_mode, images=rgb)
+                self.assertEqual(legacy.ui["henjicc_outputs"][0]["role"], legacy_mode["output_mode"])
+
             # All-opaque 4-channel RGBA reports hasAlpha=False
             opaque_rgba = torch.cat((rgb, torch.ones((1, 16, 24, 1), dtype=torch.float32)), dim=-1)
             res_opaque = ps_nodes.HenjiccOutput.execute(

@@ -566,7 +566,8 @@ class HenjiccOutput(io.ComfyNode):
         if isinstance(output_mode, str):
             mode_cfg: dict[str, Any] = {"output_mode": output_mode}
         elif isinstance(output_mode, dict):
-            mode_cfg = output_mode
+            # The host passes None for optional sub-inputs that the prompt omits.
+            mode_cfg = {key: value for key, value in output_mode.items() if value is not None}
         else:
             fail("输出模式配置无效", "Invalid output_mode configuration")
 
