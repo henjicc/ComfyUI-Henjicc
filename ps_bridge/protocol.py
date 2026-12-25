@@ -32,7 +32,15 @@ RAW_FORMATS: dict[str, int] = {
     "raw-gray8": 1,
 }
 
-WORKFLOW_CATEGORIES = frozenset({"edit", "generate", "erase", "upscale", "tool"})
+WORKFLOW_CATEGORIES = frozenset({
+    "edit",
+    "generate",
+    "erase",
+    "upscale",
+    "outpaint",
+    "layer_decomposition",
+    "tool",
+})
 
 BINDING_SOURCES = frozenset({"auto", "custom", "contract_nodes"})
 

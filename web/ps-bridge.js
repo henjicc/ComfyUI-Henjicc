@@ -26,6 +26,7 @@ const CMD_SYNC = "Henjicc.PS.SyncCurrentWorkflow";
 const CMD_TOGGLE_EXPOSE = "Henjicc.PS.ToggleExposeNode";
 const CMD_MARK_MASK = "Henjicc.PS.MarkMaskOutput";
 const CMD_MARK_RGBA = "Henjicc.PS.MarkRgbaOutput";
+const CMD_MARK_LAYER_STACK = "Henjicc.PS.MarkLayerStackOutput";
 const CMD_MARK_LAYER = "Henjicc.PS.MarkLayerInput";
 
 const DEFAULT_AUTO_EXPOSED_CLASSES = new Set([
@@ -715,6 +716,16 @@ app.registerExtension({
             function: () => toggleOutputRoleOnSelected("rgba_cutout", "已设为 PS 透明层输出", "已取消 PS 透明层输出"),
         },
         {
+            id: CMD_MARK_LAYER_STACK,
+            icon: "icon-[lucide--layers-3]",
+            label: () => {
+                const node = getPrimarySelectedNode();
+                const active = node && getNodeOutputRoleOverride(readGraphOverrides(app?.graph), getNodeExecId(node)) === "layer_stack";
+                return t(active ? "取消 PS 图层组输出" : "设为 PS 图层组输出");
+            },
+            function: () => toggleOutputRoleOnSelected("layer_stack", "已设为 PS 图层组输出", "已取消 PS 图层组输出"),
+        },
+        {
             id: CMD_MARK_LAYER,
             icon: "icon-[lucide--layers]",
             label: () => {
@@ -745,7 +756,7 @@ app.registerExtension({
         lastToolboxNode = selectedItem;
         const commands = [CMD_TOGGLE_EXPOSE];
         if (isNodeOutputCandidate(selectedItem)) {
-            commands.push(CMD_MARK_MASK, CMD_MARK_RGBA);
+            commands.push(CMD_MARK_MASK, CMD_MARK_RGBA, CMD_MARK_LAYER_STACK);
         }
         if (isLayerInputCandidateClass(getNodeClass(selectedItem))) {
             commands.push(CMD_MARK_LAYER);

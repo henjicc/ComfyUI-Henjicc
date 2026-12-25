@@ -25,7 +25,19 @@ const ENGLISH_MESSAGES = {
     "生成": "Generate",
     "消除": "Erase",
     "放大": "Upscale",
+    "扩图": "Outpaint",
+    "图层分离": "Layer Decomposition",
     "工具": "Tool",
+    "同步至 PS：创作（生成）": "PS Entry: Create (Generate)",
+    "同步至 PS：创作（编辑）/ 智能扩图": "PS Entry: Create (Edit) / Smart Outpaint",
+    "同步至 PS：创作（生成 / 编辑）/ 智能扩图": "PS Entry: Create (Generate / Edit) / Smart Outpaint",
+    "同步至 PS：工具 → AI 放大": "PS Entry: Tools → AI Upscale",
+    "同步至 PS：工具 → 智能扩图": "PS Entry: Tools → Smart Outpaint",
+    "同步至 PS：工具 → 图像消除": "PS Entry: Tools → Image Erase",
+    "同步至 PS：工具 → 图层分离": "PS Entry: Tools → Layer Decomposition",
+    "同步至 PS：创作（通用工具）": "PS Entry: Create (General Tool)",
+    "未检测到源图输入（请连接 LoadImage 或 SuperLoader）": "Missing source image input (connect LoadImage or SuperLoader)",
+    "未检测到遮罩输入（请连接 LoadImage 透明通道 / LoadImageMask / SuperLoader）": "Missing mask input (connect LoadImage alpha, LoadImageMask, or SuperLoader)",
     "局部重绘裁切回贴": "Crop & Stitch",
     "同时支持生成与编辑": "Support Generate & Edit",
     "已识别输入与输出": "Detected Inputs & Outputs",
@@ -71,6 +83,8 @@ const ENGLISH_MESSAGES = {
     "取消 PS 遮罩输出": "Unset PS Mask Output",
     "设为 PS 透明层输出": "Set as PS RGBA Cutout",
     "取消 PS 透明层输出": "Unset PS RGBA Cutout",
+    "设为 PS 图层组输出": "Set as PS Layer Stack",
+    "取消 PS 图层组输出": "Unset PS Layer Stack",
     "设为 PS 图层输入": "Set as PS Layer Input",
     "取消 PS 图层输入": "Unset PS Layer Input",
     "已设置节点在 PS 中显示参数": "Node params shown in PS",
@@ -79,6 +93,8 @@ const ENGLISH_MESSAGES = {
     "已取消 PS 遮罩输出": "Cleared PS mask output",
     "已设为 PS 透明层输出": "Marked as PS RGBA cutout output",
     "已取消 PS 透明层输出": "Cleared PS RGBA cutout output",
+    "已设为 PS 图层组输出": "Marked as PS layer stack output",
+    "已取消 PS 图层组输出": "Cleared PS layer stack output",
     "已设为 PS 图层输入": "Marked as PS layer input",
     "已取消 PS 图层输入": "Cleared PS layer input",
     "编辑结果": "Edit Result",
@@ -99,8 +115,52 @@ const CATEGORY_LABELS = {
     generate: "生成",
     erase: "消除",
     upscale: "放大",
+    outpaint: "扩图",
+    layer_decomposition: "图层分离",
     tool: "工具",
 };
+
+function getCategoryRouteMessageKey(pkg) {
+    const modes = Array.isArray(pkg.supportedModes) && pkg.supportedModes.length > 0
+        ? pkg.supportedModes
+        : [pkg.category];
+    if (modes.includes("edit") && modes.includes("generate")) {
+        return "同步至 PS：创作（生成 / 编辑）/ 智能扩图";
+    }
+    switch (pkg.category) {
+        case "generate":
+            return "同步至 PS：创作（生成）";
+        case "edit":
+            return "同步至 PS：创作（编辑）/ 智能扩图";
+        case "upscale":
+            return "同步至 PS：工具 → AI 放大";
+        case "outpaint":
+            return "同步至 PS：工具 → 智能扩图";
+        case "erase":
+            return "同步至 PS：工具 → 图像消除";
+        case "layer_decomposition":
+            return "同步至 PS：工具 → 图层分离";
+        default:
+            return "同步至 PS：创作（通用工具）";
+    }
+}
+
+function getCategoryMissingInputMessageKey(pkg) {
+    const { inputs } = pkg.binding;
+    if (
+        (pkg.category === "upscale" ||
+            pkg.category === "outpaint" ||
+            pkg.category === "erase" ||
+            pkg.category === "layer_decomposition") &&
+        !inputs.sourceImage
+    ) {
+        return "未检测到源图输入（请连接 LoadImage 或 SuperLoader）";
+    }
+    if (pkg.category === "erase" && !inputs.mask) {
+        return "未检测到遮罩输入（请连接 LoadImage 透明通道 / LoadImageMask / SuperLoader）";
+    }
+    return "";
+}
 
 const OUTPUT_ROLE_LABELS = {
     edit_result: "编辑结果",
@@ -551,6 +611,11 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
             void refreshDraft();
         });
         catField.append(catSelect);
+        catField.append(el("span", "ps-route-hint", t(getCategoryRouteMessageKey(pkg))));
+        const missingInputKey = getCategoryMissingInputMessageKey(pkg);
+        if (missingInputKey) {
+            catField.append(el("span", "ps-route-warn", t(missingInputKey)));
+        }
         body.append(catField);
 
         if (pkg.category === "edit" || pkg.category === "generate") {
@@ -576,23 +641,25 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
         summaryBlock.append(buildSummaryPills(pkg));
         body.append(summaryBlock);
 
-        // Crop-Stitch toggle
-        const cropRow = el("label", "ps-checkbox-row");
-        const cropCheckbox = document.createElement("input");
-        cropCheckbox.type = "checkbox";
-        cropCheckbox.checked = Boolean(pkg.binding.cropStitch?.enabled);
-        cropCheckbox.addEventListener("change", () => {
-            mutateGraphOverrides(app, null, {
-                cropStitch: {
-                    enabled: cropCheckbox.checked,
-                    contextPaddingRatio: pkg.binding.cropStitch?.contextPaddingRatio ?? 0.35,
-                    minPaddingPx: pkg.binding.cropStitch?.minPaddingPx ?? 64,
-                },
+        // Crop-Stitch toggle (relevant for edit / erase / general tool workflows)
+        if (pkg.category === "edit" || pkg.category === "erase" || pkg.category === "tool") {
+            const cropRow = el("label", "ps-checkbox-row");
+            const cropCheckbox = document.createElement("input");
+            cropCheckbox.type = "checkbox";
+            cropCheckbox.checked = Boolean(pkg.binding.cropStitch?.enabled);
+            cropCheckbox.addEventListener("change", () => {
+                mutateGraphOverrides(app, null, {
+                    cropStitch: {
+                        enabled: cropCheckbox.checked,
+                        contextPaddingRatio: pkg.binding.cropStitch?.contextPaddingRatio ?? 0.35,
+                        minPaddingPx: pkg.binding.cropStitch?.minPaddingPx ?? 64,
+                    },
+                });
+                void refreshDraft();
             });
-            void refreshDraft();
-        });
-        cropRow.append(cropCheckbox, el("span", "", t("局部重绘裁切回贴")));
-        body.append(cropRow);
+            cropRow.append(cropCheckbox, el("span", "", t("局部重绘裁切回贴")));
+            body.append(cropRow);
+        }
 
         // Exposed parameters toggles
         const paramsBlock = el("div", "ps-field");

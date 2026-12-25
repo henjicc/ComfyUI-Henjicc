@@ -12,6 +12,8 @@
     "edit",
     "erase",
     "generate",
+    "layer_decomposition",
+    "outpaint",
     "tool",
     "upscale"
   ],
@@ -2032,7 +2034,7 @@
         "imageOutputCount": 1
       },
       "expected": {
-        "category": "edit",
+        "category": "layer_decomposition",
         "bindingSource": "contract_nodes",
         "contentHash": "7e0508512043de6ac6aea817fa60b39651433ca48a508fc825a75b16c4b86415",
         "requirements": {

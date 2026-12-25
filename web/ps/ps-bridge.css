@@ -248,6 +248,18 @@
     padding: 6px 8px;
 }
 
+.henjicc-ps-panel .ps-route-hint {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--ps-muted);
+}
+
+.henjicc-ps-panel .ps-route-warn {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--ps-danger);
+}
+
 .henjicc-ps-panel .ps-checkbox-row {
     display: flex;
     align-items: center;

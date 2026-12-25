@@ -11,6 +11,8 @@ export const WORKFLOW_CATEGORIES = Object.freeze([
     "generate",
     "erase",
     "upscale",
+    "outpaint",
+    "layer_decomposition",
     "tool",
 ]);
 
@@ -1767,7 +1769,25 @@ function canReachAnyTarget(graph, startNodeId, targets, excludeNodeId) {
     return false;
 }
 
-function inferCategory(graph, inputs, superLoaderNode, categoryOverride) {
+function hasLayerStackOutputBinding(graph, outputRoles) {
+    if (isPlainObject(outputRoles)) {
+        for (const [nodeId, spec] of Object.entries(outputRoles)) {
+            if (graph.prompt[nodeId] && spec?.role === "layer_stack") {
+                return true;
+            }
+        }
+    }
+    for (const nodeId of graph.sortedNodeIds) {
+        const node = graph.prompt[nodeId];
+        if (node.class_type !== "HenjiccOutput") continue;
+        const modeInput = node.inputs.output_mode;
+        const rawRole = (isPlainObject(modeInput) ? modeInput.output_mode : modeInput) ?? node.inputs.role;
+        if (rawRole === "layer_stack") return true;
+    }
+    return false;
+}
+
+function inferCategory(graph, inputs, superLoaderNode, categoryOverride, outputRoles) {
     if (categoryOverride && VALID_CATEGORIES.has(categoryOverride)) {
         return categoryOverride;
     }
@@ -1782,12 +1802,17 @@ function inferCategory(graph, inputs, superLoaderNode, categoryOverride) {
 
     let hasUpscale = false;
     let hasInpaint = false;
+    let hasLayeredLatent = false;
     for (const nodeId of graph.sortedNodeIds) {
         const cls = graph.prompt[nodeId].class_type;
         if (UPSCALE_CLASSES.has(cls)) hasUpscale = true;
         if (INPAINT_CLASSES.has(cls) || /inpaint|lama/i.test(cls)) hasInpaint = true;
+        if (cls === "EmptyQwenImageLayeredLatentImage") hasLayeredLatent = true;
     }
 
+    if (hasSourceImage && (hasLayeredLatent || hasLayerStackOutputBinding(graph, outputRoles))) {
+        return "layer_decomposition";
+    }
     if (hasUpscale && !hasPrompt) return "upscale";
     if (hasMask && hasInpaint && !hasPrompt) return "erase";
     if (hasSourceImage) return "edit";
@@ -1886,10 +1911,13 @@ function inferVanillaOutputs(graph, category, outputRoles) {
         if (cutoutHit && (samplerDepth === undefined || cutoutHit.depth < samplerDepth)) {
             return { nodeId, role: "rgba_cutout", postProcess: "pixel_exact" };
         }
+        if (category === "layer_decomposition") {
+            return { nodeId, role: "layer_stack", postProcess: "pixel_exact" };
+        }
         if (category === "upscale") {
             return { nodeId, role: "generated_layer", postProcess: "pixel_exact" };
         }
-        if (category === "edit" || category === "erase") {
+        if (category === "edit" || category === "erase" || category === "outpaint") {
             return { nodeId, role: "edit_result", postProcess: "auto" };
         }
         return { nodeId, role: "generated_layer", postProcess: "auto" };
@@ -1996,7 +2024,7 @@ function inferCuratedParams(graph, category, boundSpecialFields, overrides, obje
             nodeId,
             field: "denoise",
             label,
-            placement: category === "edit" || category === "erase" ? "primary" : "advanced",
+            placement: category === "edit" || category === "erase" || category === "outpaint" ? "primary" : "advanced",
             type: "slider",
             defaultValue: clamped,
             min: 0,
@@ -2500,7 +2528,7 @@ export function analyzeComfyPrompt(prompt, options = {}) {
     if (inferredSeeds) inputs.seeds = inferredSeeds;
 
     // --- Category, supportedModes, outputs, curated params, cropStitch ---
-    const category = inferCategory(graph, inputs, superLoaderNode, overrides.category);
+    const category = inferCategory(graph, inputs, superLoaderNode, overrides.category, overrides.outputRoles);
     const supportedModes = inferSupportedModes(
         graph,
         inputs,
@@ -2509,7 +2537,11 @@ export function analyzeComfyPrompt(prompt, options = {}) {
         parsedSuperMedia,
         overrides.supportedModes,
     );
-    const defaultContractRole = category === "edit" || category === "erase" ? "edit_result" : "generated_layer";
+    const defaultContractRole = category === "layer_decomposition"
+        ? "layer_stack"
+        : category === "edit" || category === "erase" || category === "outpaint"
+            ? "edit_result"
+            : "generated_layer";
 
     const outputs = contractOutputIds.length > 0
         ? contractOutputIds.map(nodeId => parseContractOutputNode(
@@ -2532,7 +2564,9 @@ export function analyzeComfyPrompt(prompt, options = {}) {
     const params = inferCuratedParams(graph, category, boundSpecialFields, overrides, options.objectInfo);
 
     const disableDefaultCropStitch =
-        outputs.length > 0 && outputs.every(o => o.role === "svg_vector" || o.role === "layer_stack");
+        category === "layer_decomposition" ||
+        category === "outpaint" ||
+        (outputs.length > 0 && outputs.every(o => o.role === "svg_vector" || o.role === "layer_stack"));
     if (inputs.prompt) {
         const promptNode = graph.prompt[inputs.prompt.nodeId];
         const rawText = promptNode?.inputs?.[inputs.prompt.field];
@@ -2540,7 +2574,7 @@ export function analyzeComfyPrompt(prompt, options = {}) {
         const title = String(promptNode?._meta?.title ?? "");
         const titleOptional = /\boptional\b|可选/i.test(title);
         const allLayerStack = outputs.length > 0 && outputs.every(o => o.role === "layer_stack");
-        if (isEmptyDefault && (titleOptional || allLayerStack)) {
+        if (isEmptyDefault && (titleOptional || allLayerStack || category === "layer_decomposition")) {
             inputs.prompt = { ...inputs.prompt, optional: true };
         }
     }

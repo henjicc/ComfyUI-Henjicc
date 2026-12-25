@@ -546,6 +546,18 @@ test("all generated HenjiWorkflowPackages pass Python ps_bridge.protocol.validat
         analyzeComfyPrompt(buildQwenContractPrompt(), { name: "Qwen Edit Contract" }),
         analyzeComfyPrompt(buildUpscalePrompt(), { name: "4x UltraSharp" }),
         analyzeComfyPrompt(buildRmbgPrompt(), { name: "RMBG Cutout" }),
+        analyzeComfyPrompt(buildSdxlInpaintPrompt(), {
+            name: "Dedicated Outpaint",
+            overrides: { category: "outpaint" },
+        }),
+        analyzeComfyPrompt(
+            {
+                "1": { class_type: "LoadImage", inputs: { image: "scene.png" } },
+                "2": { class_type: "EmptyQwenImageLayeredLatentImage", inputs: { width: 1024, height: 1024, layers: 4 } },
+                "3": { class_type: "SaveImage", inputs: { images: ["2", 0] } },
+            },
+            { name: "Qwen Layered Split" },
+        ),
         analyzeComfyPrompt(buildLayerInputPrompt(), {
             name: "Multi Layer Relight",
             overrides: {
