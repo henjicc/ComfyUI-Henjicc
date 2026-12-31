@@ -424,5 +424,60 @@
         "name": "Save to disk"
       }
     }
+  },
+  "HenjiccPSOption": {
+    "display_name": "PS Option",
+    "inputs": {
+      "label": {
+        "name": "Label"
+      },
+      "placement": {
+        "name": "Placement"
+      },
+      "control": {
+        "name": "Control type"
+      },
+      "control_choices": {
+        "name": "Choices"
+      },
+      "control_value": {
+        "name": "Value"
+      },
+      "control_min": {
+        "name": "Min"
+      },
+      "control_max": {
+        "name": "Max"
+      },
+      "control_step": {
+        "name": "Step"
+      },
+      "control_integer": {
+        "name": "Integer"
+      },
+      "choices": {
+        "name": "Choices"
+      },
+      "value": {
+        "name": "Value"
+      },
+      "min": {
+        "name": "Min"
+      },
+      "max": {
+        "name": "Max"
+      },
+      "step": {
+        "name": "Step"
+      },
+      "integer": {
+        "name": "Integer"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Value"
+      }
+    }
   }
 }

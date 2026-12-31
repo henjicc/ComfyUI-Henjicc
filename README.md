@@ -15,7 +15,7 @@
 
 ## 主要功能
 
-- **Photoshop 双向桥接（Henji Bridge v1）**：配合 [痕迹 AI · Photoshop 版](https://github.com/henjicc/henji-ai-ps)（[官网](https://henjihenji.com/t/henji-ai-ps/)），使用 `HenjiccLayerInput` 与 `HenjiccOutput` 节点将任意图像/遮罩/SVG 工作流一键同步至 Photoshop 面板，支持保存即自动同步、硬件显存遥测自适应分辨率与缺模型预检。
+- **Photoshop 双向桥接（Henji Bridge v1）**：配合 [痕迹 AI · Photoshop 版](https://github.com/henjicc/henji-ai-ps)（[官网](https://henjihenji.com/t/henji-ai-ps/)），使用 `HenjiccLayerInput`、`HenjiccOutput` 与 `HenjiccPSOption` 节点将任意图像/遮罩/SVG 工作流一键同步至 Photoshop 面板，支持自定义选项、LoRA 堆叠识别、保存即自动同步、硬件显存遥测自适应分辨率与缺模型预检。
 - **一个面板管理多种素材**：上传、粘贴、拖放或从资源库选择图片、视频与音频，在提示词中引用具体素材。
 - **多图参考与尺寸控制**：按每张图的比例和像素预算处理参考图，将图片列表分配到独立接口，用尺寸画板设置输出宽高。
 - **本地资源库**：浏览 ComfyUI 的 input、output、temp，搜索文件与标签，评分、批量标记并预览音视频；也可从原生 LoadImage 打开。
@@ -118,6 +118,7 @@ python -m pip install aiohttp av numpy Pillow
 | --- | --- | --- |
 | PS 图层输入 | `HenjiccLayerInput` | 接收 Photoshop 选区、图层与遮罩并保留透明通道（脱离 PS 也可独立预览） |
 | PS 输出回传 | `HenjiccOutput` | 声明回传语义（编辑回填、透明抠图、蒙版、图层栈或 SVG 矢量）直传 Photoshop |
+| PS 选项 | `HenjiccPSOption` | 为 Photoshop 创作页声明自定义下拉、滑块、开关或文本参数，输出对应值 |
 | 超级输入 | `HenjiccSuperLoader` | 聚合图片、视频、音频、提示词和预设尺寸 |
 | 参考图处理 | `HenjiccQwenReferenceList` | 输出有序 IMAGE 列表、首张原图、提示词及自动文生图模式 |
 | 图片组分配 | `HenjiccImageListToSlots` | 聚合 IMAGE 列表或 batch，分配至十六个独立 IMAGE 接口 |

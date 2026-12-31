@@ -708,10 +708,119 @@ class OutputNodeTests(unittest.TestCase):
             self.assertIn("7", node_defs["HenjiccSuperLoader"]["outputs"])
             self.assertIn("HenjiccLayerInput", node_defs)
             self.assertIn("HenjiccOutput", node_defs)
+            self.assertIn("HenjiccPSOption", node_defs)
             self.assertNotIn("HenjiccPixelSnapback", node_defs)
             self.assertNotIn("HenjiccMinMegapixelResize", node_defs)
             self.assertNotIn("HenjiccMaskOverlay", node_defs)
             self.assertIn("PS", main_locale["nodeCategories"])
+
+
+class OptionNodeTests(unittest.TestCase):
+    def test_option_schema_dynamic_combo_and_host_execution(self):
+        from comfy_execution.graph import DynamicPrompt
+        import execution
+        import nodes as host_nodes
+
+        schema = ps_nodes.HenjiccPSOption.GET_SCHEMA()
+        info = ps_nodes.HenjiccPSOption.GET_NODE_INFO_V1()
+        json.dumps(info)
+        self.assertEqual(schema.node_id, "HenjiccPSOption")
+        self.assertEqual(schema.display_name, "PS Option")
+        self.assertEqual(schema.category, "Henjicc/PS")
+        self.assertEqual(info["output"], ["*"])
+
+        control_spec = info["input"]["required"]["control"]
+        self.assertEqual(control_spec[0], "COMFY_DYNAMICCOMBO_V3")
+        option_keys = [opt["key"] for opt in control_spec[1]["options"]]
+        self.assertEqual(option_keys, ["dropdown", "slider", "toggle", "text"])
+
+        prompt = {
+            "opt": {
+                "class_type": "HenjiccPSOption",
+                "inputs": {
+                    "label": "Style",
+                    "placement": "primary",
+                    "control": "dropdown",
+                    "control.choices": "Film=film\nAnime=anime\nSketch",
+                    "control.value": "anime",
+                },
+            }
+        }
+        with patch.dict(host_nodes.NODE_CLASS_MAPPINGS, {"HenjiccPSOption": ps_nodes.HenjiccPSOption}):
+            valid, errors, _ = asyncio.run(execution.validate_inputs("opt-prompt", prompt, "opt", {}))
+            self.assertTrue(valid, f"Unexpected validation errors: {errors}")
+
+            fake_exec_list = types.SimpleNamespace(get_cache=lambda src, dst: None)
+            input_data_all, _, v3_data = execution.get_input_data(
+                prompt["opt"]["inputs"],
+                ps_nodes.HenjiccPSOption,
+                "opt",
+                fake_exec_list,
+                DynamicPrompt(prompt),
+                {},
+            )
+            results = asyncio.run(
+                execution._async_map_node_over_list(
+                    "opt-prompt",
+                    "opt",
+                    ps_nodes.HenjiccPSOption,
+                    input_data_all,
+                    ps_nodes.HenjiccPSOption.FUNCTION,
+                    v3_data=v3_data,
+                )
+            )
+            self.assertEqual(results[0].result, ("anime",))
+
+    def test_option_execute_all_modes_and_validations(self):
+        # Dropdown: explicit value + empty value fallback to first choice + empty choices error
+        self.assertEqual(
+            ps_nodes.HenjiccPSOption.execute(
+                control={"control": "dropdown", "choices": "Warm=warm\nCool=cool", "value": "cool"}
+            ).result,
+            ("cool",),
+        )
+        self.assertEqual(
+            ps_nodes.HenjiccPSOption.execute(
+                control={"control": "dropdown", "choices": "Warm=warm\nCool=cool", "value": ""}
+            ).result,
+            ("warm",),
+        )
+        with self.assertRaisesRegex(ValueError, "下拉选项不能为空"):
+            ps_nodes.HenjiccPSOption.execute(
+                control={"control": "dropdown", "choices": "  \n  ", "value": ""}
+            )
+
+        # Slider: float & integer outputs + range validation
+        out_float = ps_nodes.HenjiccPSOption.execute(
+            control={"control": "slider", "value": 0.75, "min": 0.0, "max": 1.0, "step": 0.05, "integer": False}
+        ).result[0]
+        self.assertIsInstance(out_float, float)
+        self.assertAlmostEqual(out_float, 0.75)
+
+        out_int = ps_nodes.HenjiccPSOption.execute(
+            control={"control": "slider", "value": 24.0, "min": 10.0, "max": 50.0, "step": 2.0, "integer": True}
+        ).result[0]
+        self.assertIs(type(out_int), int)
+        self.assertEqual(out_int, 24)
+
+        for bad_slider in (
+            {"control": "slider", "value": 2.0, "min": 0.0, "max": 1.0, "step": 0.1, "integer": False},
+            {"control": "slider", "value": -0.5, "min": 0.0, "max": 1.0, "step": 0.1, "integer": False},
+            {"control": "slider", "value": 1.0, "min": 2.0, "max": 1.0, "step": 0.1, "integer": False},
+            {"control": "slider", "value": 0.5, "min": 0.0, "max": 1.0, "step": 0.0, "integer": False},
+        ):
+            with self.subTest(bad_slider=bad_slider), self.assertRaises(ValueError):
+                ps_nodes.HenjiccPSOption.execute(control=bad_slider)
+
+        # Toggle & Text
+        self.assertEqual(
+            ps_nodes.HenjiccPSOption.execute(control={"control": "toggle", "value": True}).result,
+            (True,),
+        )
+        self.assertEqual(
+            ps_nodes.HenjiccPSOption.execute(control={"control": "text", "value": "line1\nline2"}).result,
+            ("line1\nline2",),
+        )
 
 
 if __name__ == "__main__":

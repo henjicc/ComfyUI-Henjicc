@@ -248,7 +248,7 @@
       "expected": {
         "category": "generate",
         "bindingSource": "auto",
-        "contentHash": "103dbf255a34b6c1a0ea40677a8559d9e94541cd6846b6ce00a15922642e1ecc",
+        "contentHash": "a0808721cb173876c6b4721ed3d63c25889db9dfcb823a722db8930d51f9d22d",
         "requirements": {
           "nodeClasses": [
             "BasicGuider",
@@ -341,7 +341,7 @@
               "nodeId": "2",
               "field": "lora_name",
               "label": "LoRA",
-              "placement": "advanced",
+              "placement": "primary",
               "type": "picker",
               "defaultValue": "film_grain.safetensors",
               "options": [
@@ -360,7 +360,7 @@
               "nodeId": "2",
               "field": "strength_model",
               "label": "LoRA Strength",
-              "placement": "advanced",
+              "placement": "primary",
               "type": "slider",
               "defaultValue": 0.75,
               "min": -2,
@@ -2393,6 +2393,663 @@
           ],
           "cropStitch": {
             "enabled": true,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "comfy lora stack",
+      "prompt": {
+        "1": {
+          "class_type": "UNETLoader",
+          "inputs": {
+            "unet_name": "model.safetensors",
+            "weight_dtype": "default"
+          }
+        },
+        "2": {
+          "class_type": "LoadLoraModel",
+          "inputs": {
+            "model": [
+              "1",
+              0
+            ],
+            "loras.0.lora_name": "styles\\film.safetensors",
+            "loras.0.strength": 2.5,
+            "loras.0.enabled": true,
+            "loras.1.lora_name": "disabled\\off.safetensors",
+            "loras.1.strength": 0.6,
+            "loras.1.enabled": false
+          }
+        },
+        "3": {
+          "class_type": "KSampler",
+          "inputs": {
+            "model": [
+              "2",
+              0
+            ],
+            "seed": 1,
+            "denoise": 1
+          }
+        },
+        "4": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "3",
+              0
+            ],
+            "filename_prefix": "out"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "generate",
+        "bindingSource": "auto",
+        "contentHash": "2bf25b1437a4edcfd6d9be7dacf6fcbbbc51d1050eee2a836db8763b7c0cf0d7",
+        "requirements": {
+          "nodeClasses": [
+            "KSampler",
+            "LoadLoraModel",
+            "SaveImage",
+            "UNETLoader"
+          ],
+          "modelRefs": [
+            {
+              "classType": "LoadLoraModel",
+              "field": "loras.0.lora_name",
+              "value": "styles\\film.safetensors"
+            },
+            {
+              "classType": "UNETLoader",
+              "field": "unet_name",
+              "value": "model.safetensors"
+            }
+          ]
+        },
+        "binding": {
+          "inputs": {
+            "seeds": [
+              {
+                "nodeId": "3",
+                "field": "seed",
+                "mode": "randomize"
+              }
+            ]
+          },
+          "params": [
+            {
+              "id": "node_3_denoise",
+              "nodeId": "3",
+              "field": "denoise",
+              "label": "Denoise",
+              "placement": "advanced",
+              "type": "slider",
+              "defaultValue": 1,
+              "min": 0,
+              "max": 1,
+              "step": 0.05
+            },
+            {
+              "id": "node_2_loras",
+              "nodeId": "2",
+              "field": "loras",
+              "label": "LoRA",
+              "placement": "primary",
+              "type": "lora_stack",
+              "format": "comfy_group",
+              "defaultValue": "[{\"name\":\"styles\\\\film.safetensors\",\"strength\":2.5,\"enabled\":true},{\"name\":\"disabled\\\\off.safetensors\",\"strength\":0.6,\"enabled\":false}]",
+              "min": -2,
+              "max": 2.5,
+              "step": 0.05,
+              "maxItems": 20,
+              "dynamicEnum": {
+                "classType": "LoraLoaderModelOnly",
+                "inputName": "lora_name"
+              }
+            }
+          ],
+          "outputs": [
+            {
+              "nodeId": "4",
+              "role": "generated_layer",
+              "postProcess": "auto"
+            }
+          ],
+          "cropStitch": {
+            "enabled": false,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "rgthree power lora loader",
+      "prompt": {
+        "1": {
+          "class_type": "CheckpointLoaderSimple",
+          "inputs": {
+            "ckpt_name": "base.safetensors"
+          }
+        },
+        "2": {
+          "class_type": "Power Lora Loader (rgthree)",
+          "inputs": {
+            "model": [
+              "1",
+              0
+            ],
+            "clip": [
+              "1",
+              1
+            ],
+            "lora_1": {
+              "on": true,
+              "lora": "char\\hero.safetensors",
+              "strength": 0.85,
+              "strengthTwo": 0.7
+            },
+            "lora_2": {
+              "on": false,
+              "lora": "unused\\off.safetensors",
+              "strength": 0.5
+            },
+            "lora_3": {
+              "on": true,
+              "lora": "None",
+              "strength": 1
+            }
+          }
+        },
+        "3": {
+          "class_type": "KSampler",
+          "inputs": {
+            "model": [
+              "2",
+              0
+            ],
+            "seed": 7,
+            "denoise": 1
+          }
+        },
+        "4": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "3",
+              0
+            ],
+            "filename_prefix": "out"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "generate",
+        "bindingSource": "auto",
+        "contentHash": "4863a61a4d6b5dbeb136bcad012f06e3b615db98d3f92bf663e6005af30c58a0",
+        "requirements": {
+          "nodeClasses": [
+            "CheckpointLoaderSimple",
+            "KSampler",
+            "Power Lora Loader (rgthree)",
+            "SaveImage"
+          ],
+          "modelRefs": [
+            {
+              "classType": "CheckpointLoaderSimple",
+              "field": "ckpt_name",
+              "value": "base.safetensors"
+            },
+            {
+              "classType": "Power Lora Loader (rgthree)",
+              "field": "lora_1.lora",
+              "value": "char\\hero.safetensors"
+            }
+          ]
+        },
+        "binding": {
+          "inputs": {
+            "seeds": [
+              {
+                "nodeId": "3",
+                "field": "seed",
+                "mode": "randomize"
+              }
+            ]
+          },
+          "params": [
+            {
+              "id": "node_3_denoise",
+              "nodeId": "3",
+              "field": "denoise",
+              "label": "Denoise",
+              "placement": "advanced",
+              "type": "slider",
+              "defaultValue": 1,
+              "min": 0,
+              "max": 1,
+              "step": 0.05
+            },
+            {
+              "id": "node_2_loras",
+              "nodeId": "2",
+              "field": "loras",
+              "label": "LoRA",
+              "placement": "primary",
+              "type": "lora_stack",
+              "format": "rgthree",
+              "defaultValue": "[{\"name\":\"char\\\\hero.safetensors\",\"strength\":0.85,\"enabled\":true},{\"name\":\"unused\\\\off.safetensors\",\"strength\":0.5,\"enabled\":false}]",
+              "min": -2,
+              "max": 2,
+              "step": 0.05,
+              "dynamicEnum": {
+                "classType": "LoraLoaderModelOnly",
+                "inputName": "lora_name"
+              }
+            }
+          ],
+          "outputs": [
+            {
+              "nodeId": "4",
+              "role": "generated_layer",
+              "postProcess": "auto"
+            }
+          ],
+          "cropStitch": {
+            "enabled": false,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "ps option controls",
+      "prompt": {
+        "1": {
+          "class_type": "HenjiccPSOption",
+          "inputs": {
+            "label": "Prompt Source",
+            "placement": "primary",
+            "control": "text",
+            "control.value": "a quiet forest"
+          }
+        },
+        "2": {
+          "class_type": "CLIPTextEncode",
+          "inputs": {
+            "text": [
+              "1",
+              0
+            ]
+          }
+        },
+        "3": {
+          "class_type": "HenjiccPSOption",
+          "inputs": {
+            "label": "Style",
+            "placement": "primary",
+            "control": "dropdown",
+            "control.choices": "Film=film\nAnime=anime\nSketch",
+            "control.value": "anime"
+          }
+        },
+        "4": {
+          "class_type": "HenjiccPSOption",
+          "inputs": {
+            "label": "",
+            "placement": "advanced",
+            "control": "slider",
+            "control.value": 24,
+            "control.min": 10,
+            "control.max": 50,
+            "control.step": 2,
+            "control.integer": true
+          },
+          "_meta": {
+            "title": "Steps Option"
+          }
+        },
+        "5": {
+          "class_type": "HenjiccPSOption",
+          "inputs": {
+            "label": "High Detail",
+            "placement": "primary",
+            "control": "toggle",
+            "control.value": true
+          }
+        },
+        "6": {
+          "class_type": "HenjiccPSOption",
+          "inputs": {
+            "label": "Note",
+            "placement": "advanced",
+            "control": "text",
+            "control.value": "warm tone"
+          }
+        },
+        "7": {
+          "class_type": "KSampler",
+          "inputs": {
+            "positive": [
+              "2",
+              0
+            ],
+            "steps": [
+              "4",
+              0
+            ],
+            "seed": 5,
+            "denoise": 1
+          }
+        },
+        "8": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "7",
+              0
+            ],
+            "filename_prefix": "opt"
+          }
+        }
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "generate",
+        "bindingSource": "contract_nodes",
+        "contentHash": "9356b9fc54343568d6cc6f0978c359c0986956abaf68fe47053aaa057632ed6e",
+        "requirements": {
+          "nodeClasses": [
+            "CLIPTextEncode",
+            "HenjiccPSOption",
+            "KSampler",
+            "SaveImage"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {
+            "prompt": {
+              "nodeId": "1",
+              "field": "control.value",
+              "kind": "text"
+            },
+            "seeds": [
+              {
+                "nodeId": "7",
+                "field": "seed",
+                "mode": "randomize"
+              }
+            ]
+          },
+          "params": [
+            {
+              "id": "node_7_denoise",
+              "nodeId": "7",
+              "field": "denoise",
+              "label": "Denoise",
+              "placement": "advanced",
+              "type": "slider",
+              "defaultValue": 1,
+              "min": 0,
+              "max": 1,
+              "step": 0.05
+            },
+            {
+              "id": "node_3_control_value",
+              "nodeId": "3",
+              "field": "control.value",
+              "label": "Style",
+              "placement": "primary",
+              "type": "picker",
+              "defaultValue": "anime",
+              "options": [
+                {
+                  "value": "film",
+                  "label": "Film"
+                },
+                {
+                  "value": "anime",
+                  "label": "Anime"
+                },
+                {
+                  "value": "Sketch",
+                  "label": "Sketch"
+                }
+              ]
+            },
+            {
+              "id": "node_4_control_value",
+              "nodeId": "4",
+              "field": "control.value",
+              "label": "Steps Option",
+              "placement": "advanced",
+              "type": "slider",
+              "defaultValue": 24,
+              "min": 10,
+              "max": 50,
+              "step": 2
+            },
+            {
+              "id": "node_5_control_value",
+              "nodeId": "5",
+              "field": "control.value",
+              "label": "High Detail",
+              "placement": "primary",
+              "type": "toggle",
+              "defaultValue": true
+            },
+            {
+              "id": "node_6_control_value",
+              "nodeId": "6",
+              "field": "control.value",
+              "label": "Note",
+              "placement": "advanced",
+              "type": "textfield",
+              "defaultValue": "warm tone"
+            }
+          ],
+          "outputs": [
+            {
+              "nodeId": "8",
+              "role": "generated_layer",
+              "postProcess": "auto"
+            }
+          ],
+          "cropStitch": {
+            "enabled": false,
+            "contextPaddingRatio": 0.35,
+            "minPaddingPx": 64
+          }
+        }
+      }
+    },
+    {
+      "name": "showNodes custom overrides",
+      "prompt": {
+        "1": {
+          "class_type": "CLIPTextEncode",
+          "inputs": {
+            "text": "studio portrait"
+          }
+        },
+        "2": {
+          "class_type": "PrimitiveFloat",
+          "inputs": {
+            "value": 4
+          },
+          "_meta": {
+            "title": "Guidance"
+          }
+        },
+        "3": {
+          "class_type": "KSampler",
+          "inputs": {
+            "positive": [
+              "1",
+              0
+            ],
+            "cfg": [
+              "2",
+              0
+            ],
+            "steps": 20,
+            "seed": 11,
+            "denoise": 0.75
+          }
+        },
+        "4": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "3",
+              0
+            ],
+            "filename_prefix": "custom"
+          }
+        }
+      },
+      "overrides": {
+        "showNodes": [
+          {
+            "nodeId": "2",
+            "field": "value",
+            "label": "CFG Scale",
+            "placement": "primary",
+            "order": 0,
+            "min": 1,
+            "max": 12,
+            "step": 0.5
+          },
+          {
+            "nodeId": "3",
+            "field": "steps",
+            "label": "Steps",
+            "placement": "advanced",
+            "order": 1,
+            "min": 5,
+            "max": 40,
+            "step": 1
+          },
+          {
+            "nodeId": "3",
+            "field": "denoise",
+            "label": "Strength",
+            "placement": "primary",
+            "order": 2,
+            "min": 0.2,
+            "max": 0.9,
+            "step": 0.1
+          }
+        ]
+      },
+      "compatibility": {
+        "compatible": true,
+        "mediaKind": "image",
+        "reason": null,
+        "nonImageNodeIds": [],
+        "imageOutputCount": 1
+      },
+      "expected": {
+        "category": "generate",
+        "bindingSource": "custom",
+        "contentHash": "758c9565324e59cad169e0d38bb45f0492dc2a0e740977cd06840335470eaad4",
+        "requirements": {
+          "nodeClasses": [
+            "CLIPTextEncode",
+            "KSampler",
+            "PrimitiveFloat",
+            "SaveImage"
+          ],
+          "modelRefs": []
+        },
+        "binding": {
+          "inputs": {
+            "prompt": {
+              "nodeId": "1",
+              "field": "text",
+              "kind": "text"
+            },
+            "seeds": [
+              {
+                "nodeId": "3",
+                "field": "seed",
+                "mode": "randomize"
+              }
+            ]
+          },
+          "params": [
+            {
+              "id": "node_2_value",
+              "nodeId": "2",
+              "field": "value",
+              "label": "CFG Scale",
+              "placement": "primary",
+              "type": "slider",
+              "defaultValue": 4,
+              "min": 1,
+              "max": 12,
+              "step": 0.5
+            },
+            {
+              "id": "node_3_steps",
+              "nodeId": "3",
+              "field": "steps",
+              "label": "Steps",
+              "placement": "advanced",
+              "type": "slider",
+              "defaultValue": 20,
+              "min": 5,
+              "max": 40,
+              "step": 1
+            },
+            {
+              "id": "node_3_denoise",
+              "nodeId": "3",
+              "field": "denoise",
+              "label": "Strength",
+              "placement": "primary",
+              "type": "slider",
+              "defaultValue": 0.75,
+              "min": 0.2,
+              "max": 0.9,
+              "step": 0.1
+            }
+          ],
+          "outputs": [
+            {
+              "nodeId": "4",
+              "role": "generated_layer",
+              "postProcess": "auto"
+            }
+          ],
+          "cropStitch": {
+            "enabled": false,
             "contextPaddingRatio": 0.35,
             "minPaddingPx": 64
           }

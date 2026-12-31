@@ -6,6 +6,9 @@
 
 ### Photoshop 工作流同步
 
+- 新增 `HenjiccPSOption`（PS 选项）节点，支持在工作流中声明下拉、滑块、开关与文本参数并同步至 Photoshop 面板。
+- 支持识别 ComfyUI 自带 LoRA 堆叠节点（`LoadLoraModel`、`LoadLoraTextEncoder`）与 `Power Lora Loader (rgthree)` 为 `lora_stack` 参数，普通 LoRA 节点默认展示为常用项，未启用或强度为 0 的 LoRA 不触发缺模型拦截。
+- 侧边栏“暴露给 PS 的参数”支持逐项改名、切换常用/高级、调整排序以及设置数值范围与步长，配置保存在 `extra.henjicc_ps` 中。
 - 批量数量类参数（`batch_size`、`batch_count`、`num_images`、`image_count`）不再出现在 Photoshop 参数面板，统一由面板底部的出图数量控制。
 
 ### 修复

@@ -43,6 +43,14 @@ const ENGLISH_MESSAGES = {
     "已识别输入与输出": "Detected Inputs & Outputs",
     "暴露给 PS 的参数": "Exposed Parameters",
     "暂无暴露参数": "No exposed parameters",
+    "常用": "Primary",
+    "高级": "Advanced",
+    "上移": "Move Up",
+    "下移": "Move Down",
+    "最小": "Min",
+    "最大": "Max",
+    "步长": "Step",
+    "参数名称": "Parameter Name",
     "提示词": "Prompt",
     "反向提示词": "Negative",
     "源图": "Source Image",
@@ -216,6 +224,8 @@ const ICON_PATHS = {
     chevron: "M9 6l6 6-6 6",
     open: "M14 3h7v7M10 14L21 3M21 14v7H3V3h7",
     trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
+    arrowUp: "M12 19V5M6 11l6-6 6 6",
+    arrowDown: "M12 5v14M6 13l6 6 6-6",
 };
 
 export function createTranslator(locale) {
@@ -284,6 +294,59 @@ function mutateGraphOverrides(app, nodeId, patch) {
         app.canvas?.emitAfterChange?.();
     }
     graph.setDirtyCanvas?.(true, true);
+}
+
+function buildReorderedShowNodes(overrides, exposedParams, fromIdx, toIdx) {
+    const reordered = [...exposedParams];
+    const [moved] = reordered.splice(fromIdx, 1);
+    reordered.splice(toIdx, 0, moved);
+
+    const reorderedKeys = new Set(reordered.map(p => `${p.nodeId}:${p.field}`));
+    const existingByKey = new Map();
+    const preserved = [];
+
+    for (const raw of overrides?.showNodes ?? []) {
+        if (typeof raw === "object" && raw !== null && raw.nodeId != null && raw.field) {
+            const key = `${String(raw.nodeId)}:${raw.field}`;
+            if (reorderedKeys.has(key)) {
+                existingByKey.set(key, raw);
+                continue;
+            }
+        }
+        preserved.push(raw);
+    }
+
+    const orderedEntries = reordered.map((param, idx) => {
+        const key = `${param.nodeId}:${param.field}`;
+        const prev = existingByKey.get(key);
+        return {
+            ...(prev ?? {}),
+            nodeId: param.nodeId,
+            field: param.field,
+            order: idx,
+        };
+    });
+
+    return [...preserved, ...orderedEntries];
+}
+
+function findInputByFocusKey(root, focusKey) {
+    if (!focusKey) return null;
+    if (typeof root.querySelectorAll === "function") {
+        for (const elNode of root.querySelectorAll("input[data-focus-key]")) {
+            if (elNode.dataset?.focusKey === focusKey) return elNode;
+        }
+        return null;
+    }
+    const stack = [root];
+    while (stack.length > 0) {
+        const cur = stack.pop();
+        if (cur?.tagName === "INPUT" && cur.dataset?.focusKey === focusKey) return cur;
+        if (Array.isArray(cur?.children)) {
+            for (const child of cur.children) stack.push(child);
+        }
+    }
+    return null;
 }
 
 export function createPsBridgePanel({ container, app, api, onSync, onNotify, fetchObjectInfo }) {
@@ -583,6 +646,7 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
         const nameInput = document.createElement("input");
         nameInput.type = "text";
         nameInput.maxLength = 120;
+        nameInput.dataset.focusKey = "workflow:name";
         nameInput.value = overrides.name ?? pkg.name;
         nameInput.addEventListener("change", () => {
             mutateGraphOverrides(app, null, { name: nameInput.value.trim() });
@@ -661,28 +725,168 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
             body.append(cropRow);
         }
 
-        // Exposed parameters toggles
+        // Exposed parameters editor
         const paramsBlock = el("div", "ps-field");
         paramsBlock.append(el("span", "ps-field-label", t("暴露给 PS 的参数")));
         if (paramItems.length === 0) {
             paramsBlock.append(el("p", "ps-empty", t("暂无暴露参数")));
         } else {
+            const exposedParams = paramItems.filter(item => item.exposed).map(item => item.param);
             const paramList = el("div", "ps-param-list");
+
             for (const { param, exposed } of paramItems) {
+                const paramKey = `${param.nodeId}:${param.field}`;
+                const exposedIdx = exposed
+                    ? exposedParams.findIndex(p => p.nodeId === param.nodeId && p.field === param.field)
+                    : -1;
+
                 const row = el("div", "ps-param-item");
-                const labelEl = document.createElement("label");
+                row.dataset.exposed = String(exposed);
+
+                const mainRow = el("div", "ps-param-main");
+
                 const cb = document.createElement("input");
                 cb.type = "checkbox";
+                cb.className = "ps-param-check";
                 cb.checked = exposed;
+                cb.setAttribute("aria-label", param.label);
                 cb.addEventListener("change", () => {
                     mutateGraphOverrides(app, param.nodeId, {
                         field: param.field,
-                        expose: cb.checked ? true : false,
+                        expose: cb.checked,
                     });
                     void refreshDraft();
                 });
-                labelEl.append(cb, el("span", "", param.label));
-                row.append(labelEl, el("span", "ps-param-meta", `#${param.nodeId}`));
+
+                const labelInput = document.createElement("input");
+                labelInput.type = "text";
+                labelInput.className = "ps-param-label-input";
+                labelInput.maxLength = 80;
+                labelInput.disabled = !exposed;
+                labelInput.dataset.focusKey = `param:${paramKey}:label`;
+                labelInput.setAttribute("aria-label", t("参数名称"));
+                labelInput.value = param.label;
+                labelInput.addEventListener("keydown", event => {
+                    if (event.key === "Enter") {
+                        labelInput.blur();
+                    }
+                });
+                labelInput.addEventListener("change", () => {
+                    const nextLabel = labelInput.value.trim();
+                    mutateGraphOverrides(app, param.nodeId, {
+                        field: param.field,
+                        label: nextLabel || null,
+                    });
+                    void refreshDraft();
+                });
+
+                const placementBtn = el(
+                    "button",
+                    "ps-param-placement",
+                    t(param.placement === "primary" ? "常用" : "高级"),
+                );
+                placementBtn.type = "button";
+                placementBtn.disabled = !exposed;
+                placementBtn.dataset.placement = param.placement;
+                placementBtn.addEventListener("click", () => {
+                    const nextPlacement = param.placement === "primary" ? "advanced" : "primary";
+                    mutateGraphOverrides(app, param.nodeId, {
+                        field: param.field,
+                        placement: nextPlacement,
+                    });
+                    void refreshDraft();
+                });
+
+                const orderBtns = el("div", "ps-param-order");
+                const upBtn = el("button", "ps-param-move-btn");
+                upBtn.type = "button";
+                upBtn.disabled = !exposed || exposedIdx <= 0;
+                upBtn.setAttribute("aria-label", t("上移"));
+                upBtn.append(createSvgIcon("arrowUp"));
+                upBtn.addEventListener("click", () => {
+                    if (exposedIdx <= 0) return;
+                    const nextShowNodes = buildReorderedShowNodes(
+                        readGraphOverrides(app?.graph),
+                        exposedParams,
+                        exposedIdx,
+                        exposedIdx - 1,
+                    );
+                    mutateGraphOverrides(app, null, { showNodes: nextShowNodes });
+                    void refreshDraft();
+                });
+
+                const downBtn = el("button", "ps-param-move-btn");
+                downBtn.type = "button";
+                downBtn.disabled = !exposed || exposedIdx < 0 || exposedIdx >= exposedParams.length - 1;
+                downBtn.setAttribute("aria-label", t("下移"));
+                downBtn.append(createSvgIcon("arrowDown"));
+                downBtn.addEventListener("click", () => {
+                    if (exposedIdx < 0 || exposedIdx >= exposedParams.length - 1) return;
+                    const nextShowNodes = buildReorderedShowNodes(
+                        readGraphOverrides(app?.graph),
+                        exposedParams,
+                        exposedIdx,
+                        exposedIdx + 1,
+                    );
+                    mutateGraphOverrides(app, null, { showNodes: nextShowNodes });
+                    void refreshDraft();
+                });
+
+                orderBtns.append(upBtn, downBtn);
+                mainRow.append(cb, labelInput, placementBtn, orderBtns);
+                row.append(mainRow);
+
+                if (param.type === "slider" || param.type === "number") {
+                    const rangeRow = el("div", "ps-param-range");
+                    const numericSpecs = [
+                        { prop: "min", label: t("最小") },
+                        { prop: "max", label: t("最大") },
+                        { prop: "step", label: t("步长") },
+                    ];
+                    for (const { prop, label: numLabel } of numericSpecs) {
+                        const cell = el("label", "ps-param-num");
+                        cell.append(el("span", "", numLabel));
+                        const numInput = document.createElement("input");
+                        numInput.type = "text";
+                        numInput.inputMode = "decimal";
+                        numInput.disabled = !exposed;
+                        numInput.dataset.focusKey = `param:${paramKey}:${prop}`;
+                        numInput.value = param[prop] !== undefined ? String(param[prop]) : "";
+                        numInput.addEventListener("keydown", event => {
+                            if (event.key === "Enter") {
+                                numInput.blur();
+                            }
+                        });
+                        numInput.addEventListener("change", () => {
+                            const raw = numInput.value.trim();
+                            if (!raw) {
+                                mutateGraphOverrides(app, param.nodeId, {
+                                    field: param.field,
+                                    [prop]: null,
+                                });
+                                void refreshDraft();
+                                return;
+                            }
+                            const parsed = Number(raw);
+                            const validStep = prop !== "step" || parsed > 0;
+                            const validMin = prop !== "min" || param.max === undefined || parsed < param.max;
+                            const validMax = prop !== "max" || param.min === undefined || parsed > param.min;
+                            if (!Number.isFinite(parsed) || !validStep || !validMin || !validMax) {
+                                numInput.value = param[prop] !== undefined ? String(param[prop]) : "";
+                                return;
+                            }
+                            mutateGraphOverrides(app, param.nodeId, {
+                                field: param.field,
+                                [prop]: parsed,
+                            });
+                            void refreshDraft();
+                        });
+                        cell.append(numInput);
+                        rangeRow.append(cell);
+                    }
+                    row.append(rangeRow);
+                }
+
                 paramList.append(row);
             }
             paramsBlock.append(paramList);
@@ -810,11 +1014,17 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
     const render = () => {
         if (disposed) return;
 
-        // Preserve focus inside text input if user is actively typing name
+        // Preserve focus, in-progress value, and selection inside text inputs across re-renders
         const activeEl = typeof document !== "undefined" ? document.activeElement : null;
-        const preserveNameFocus = activeEl instanceof HTMLInputElement && root.contains(activeEl) && activeEl.type === "text";
-        const selectionStart = preserveNameFocus ? activeEl.selectionStart : null;
-        const selectionEnd = preserveNameFocus ? activeEl.selectionEnd : null;
+        const focusKey =
+            activeEl instanceof HTMLInputElement &&
+            root.contains(activeEl) &&
+            typeof activeEl.dataset?.focusKey === "string"
+                ? activeEl.dataset.focusKey
+                : "";
+        const draftInputValue = focusKey ? activeEl.value : null;
+        const selectionStart = focusKey ? activeEl.selectionStart : null;
+        const selectionEnd = focusKey ? activeEl.selectionEnd : null;
 
         const fragment = document.createDocumentFragment();
 
@@ -876,12 +1086,19 @@ export function createPsBridgePanel({ container, app, api, onSync, onNotify, fet
 
         root.replaceChildren(fragment);
 
-        if (preserveNameFocus) {
-            const nextInput = root.querySelector('input[type="text"]');
+        if (focusKey) {
+            const nextInput = findInputByFocusKey(root, focusKey);
             if (nextInput) {
-                nextInput.focus();
-                if (selectionStart !== null && selectionEnd !== null) {
-                    nextInput.setSelectionRange(selectionStart, selectionEnd);
+                if (draftInputValue !== null) {
+                    nextInput.value = draftInputValue;
+                }
+                nextInput.focus?.();
+                if (selectionStart !== null && selectionEnd !== null && typeof nextInput.setSelectionRange === "function") {
+                    try {
+                        nextInput.setSelectionRange(selectionStart, selectionEnd);
+                    } catch {
+                        // Ignore inputs that do not support selection range.
+                    }
                 }
             }
         }

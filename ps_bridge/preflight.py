@@ -12,6 +12,12 @@ _MODEL_TOKEN_RE = re.compile(r"[a-z0-9]+")
 _ALPHA_NUM_SPLIT_RE = re.compile(r"[a-z]+|\d+")
 _DOTTED_VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
 _PARAM_SCALE_RE = re.compile(r"^\d+b$")
+_DYNAMIC_GROUP_FIELD_RE = re.compile(r"^([^.]+)\.(\d+)\.([^.]+)$")
+_COMFY_LORA_STACK_FIELD_RE = re.compile(r"^loras\.(\d+)\.lora_name$")
+_RGTHREE_LORA_FIELD_RE = re.compile(r"^(lora_\d+)\.lora$")
+_COMFY_LORA_STACK_CLASSES = frozenset({"LoadLoraModel", "LoadLoraTextEncoder"})
+_RGTHREE_LORA_CLASS = "Power Lora Loader (rgthree)"
+_SIMPLE_LORA_CLASSES = frozenset({"LoraLoader", "LoraLoaderModelOnly"})
 _GENERIC_MODEL_TOKENS = frozenset({"safetensors", "ckpt", "pt", "pth", "bin", "gguf", "onnx", "model"})
 _ARCH_GUARD_TOKENS = frozenset({"vl", "small", "layered", "lora", "vae", "magic", "audio", "video"})
 _MAX_AVAILABLE_OPTIONS = 50
@@ -39,6 +45,49 @@ def _extract_combo_options_from_v1_inputs(input_types: Any) -> dict[str, list[st
                 raw_opts = spec[1].get("options")
                 if isinstance(raw_opts, (list, tuple)):
                     combo_map[field_name] = [opt for opt in raw_opts if isinstance(opt, str)]
+                    continue
+                if first == "COMFY_DYNAMICGROUP_V3" and isinstance(spec[1].get("template"), Mapping):
+                    nested = _extract_combo_options_from_v1_inputs(spec[1]["template"])
+                    for sub_field, sub_opts in nested.items():
+                        combo_map[f"{field_name}.*.{sub_field}"] = sub_opts
+    return combo_map
+
+
+def _extract_combo_options_from_v3_inputs(inputs: Any) -> dict[str, list[str]]:
+    if not isinstance(inputs, (list, tuple)):
+        return {}
+    combo_map: dict[str, list[str]] = {}
+    for inp in inputs:
+        if isinstance(inp, Mapping):
+            field_id = inp.get("id")
+            raw_opts = inp.get("options")
+            template = inp.get("template")
+        else:
+            field_id = getattr(inp, "id", None)
+            raw_opts = getattr(inp, "options", None)
+            template = getattr(inp, "template", None)
+            if raw_opts is None and template is None and callable(getattr(inp, "as_dict", None)):
+                try:
+                    inp_dict = inp.as_dict()
+                    if isinstance(inp_dict, Mapping):
+                        raw_opts = inp_dict.get("options")
+                        template = inp_dict.get("template")
+                except Exception:
+                    raw_opts = None
+                    template = None
+
+        if not isinstance(field_id, str) or not field_id:
+            continue
+        if isinstance(raw_opts, (list, tuple)):
+            combo_map[field_id] = [opt for opt in raw_opts if isinstance(opt, str)]
+        elif isinstance(template, (list, tuple)):
+            nested = _extract_combo_options_from_v3_inputs(template)
+            for sub_field, sub_opts in nested.items():
+                combo_map[f"{field_id}.*.{sub_field}"] = sub_opts
+        elif isinstance(template, Mapping):
+            nested = _extract_combo_options_from_v1_inputs(template)
+            for sub_field, sub_opts in nested.items():
+                combo_map[f"{field_id}.*.{sub_field}"] = sub_opts
     return combo_map
 
 
@@ -49,30 +98,7 @@ def _extract_combo_options_from_v3_schema(schema: Any) -> dict[str, list[str]]:
     inputs = getattr(schema, "inputs", None)
     if inputs is None and isinstance(schema, Mapping):
         inputs = schema.get("inputs")
-    if not isinstance(inputs, (list, tuple)):
-        return {}
-
-    combo_map: dict[str, list[str]] = {}
-    for inp in inputs:
-        if isinstance(inp, Mapping):
-            field_id = inp.get("id")
-            raw_opts = inp.get("options")
-        else:
-            field_id = getattr(inp, "id", None)
-            raw_opts = getattr(inp, "options", None)
-            if raw_opts is None and callable(getattr(inp, "as_dict", None)):
-                try:
-                    inp_dict = inp.as_dict()
-                    if isinstance(inp_dict, Mapping):
-                        raw_opts = inp_dict.get("options")
-                except Exception:
-                    raw_opts = None
-
-        if not isinstance(field_id, str) or not field_id:
-            continue
-        if isinstance(raw_opts, (list, tuple)):
-            combo_map[field_id] = [opt for opt in raw_opts if isinstance(opt, str)]
-    return combo_map
+    return _extract_combo_options_from_v3_inputs(inputs)
 
 
 def _extract_combo_options_for_node(
@@ -212,6 +238,136 @@ def _resolve_model_option(value: str, options: list[str]) -> tuple[bool, str | N
     return False, None
 
 
+def _is_lora_ref_disabled_in_prompt(
+    prompt: Mapping[str, Any] | None,
+    class_type: str,
+    field: str,
+    value: str,
+) -> bool:
+    """Return True if prompt nodes matching this LoRA ref all have it disabled or zero-strength."""
+    if not isinstance(prompt, Mapping):
+        return False
+
+    matched_nodes = 0
+    active_nodes = 0
+
+    if class_type in _COMFY_LORA_STACK_CLASSES:
+        m = _COMFY_LORA_STACK_FIELD_RE.match(field)
+        if not m:
+            return False
+        idx = m.group(1)
+        enabled_key = f"loras.{idx}.enabled"
+        strength_key = f"loras.{idx}.strength"
+        for node in prompt.values():
+            if not isinstance(node, Mapping) or node.get("class_type") != class_type:
+                continue
+            inputs = node.get("inputs")
+            if not isinstance(inputs, Mapping) or inputs.get(field) != value:
+                continue
+            matched_nodes += 1
+            enabled = inputs.get(enabled_key, True)
+            strength = inputs.get(strength_key, 1)
+            if enabled is not False and strength != 0:
+                active_nodes += 1
+        return matched_nodes > 0 and active_nodes == 0
+
+    if class_type == _RGTHREE_LORA_CLASS:
+        m = _RGTHREE_LORA_FIELD_RE.match(field)
+        if not m:
+            return False
+        base_key = m.group(1)
+        for node in prompt.values():
+            if not isinstance(node, Mapping) or node.get("class_type") != class_type:
+                continue
+            inputs = node.get("inputs")
+            if not isinstance(inputs, Mapping):
+                continue
+            entry = inputs.get(base_key)
+            if not isinstance(entry, Mapping) or entry.get("lora") != value:
+                continue
+            matched_nodes += 1
+            on = entry.get("on")
+            strength = entry.get("strength", 1)
+            strength_two = entry.get("strengthTwo")
+            if on is True and (strength != 0 or (strength_two is not None and strength_two != 0)):
+                active_nodes += 1
+        return matched_nodes > 0 and active_nodes == 0
+
+    if class_type in _SIMPLE_LORA_CLASSES and field == "lora_name":
+        for node in prompt.values():
+            if not isinstance(node, Mapping) or node.get("class_type") != class_type:
+                continue
+            inputs = node.get("inputs")
+            if not isinstance(inputs, Mapping) or inputs.get("lora_name") != value:
+                continue
+            matched_nodes += 1
+            strength_model = inputs.get("strength_model", 1)
+            strength_clip = inputs.get("strength_clip", 0) if class_type == "LoraLoader" else 0
+            if strength_model != 0 or (class_type == "LoraLoader" and strength_clip != 0):
+                active_nodes += 1
+        return matched_nodes > 0 and active_nodes == 0
+
+    return False
+
+
+def _get_fallback_lora_options(
+    *,
+    object_info_provider: Callable[[str], Any] | Mapping[str, Any] | None,
+    node_mappings: Mapping[str, Any],
+    combo_cache: dict[str, dict[str, list[str]] | None],
+) -> list[str] | None:
+    """Resolve available LoRA filenames from standard LoRA loaders or folder_paths."""
+    for loader_cls in ("LoraLoaderModelOnly", "LoraLoader"):
+        if loader_cls not in combo_cache:
+            combo_cache[loader_cls] = _extract_combo_options_for_node(
+                loader_cls,
+                object_info_provider=object_info_provider,
+                node_mappings=node_mappings,
+            )
+        loader_combos = combo_cache[loader_cls]
+        if isinstance(loader_combos, Mapping) and "lora_name" in loader_combos:
+            return loader_combos["lora_name"]
+
+    try:
+        import folder_paths
+
+        files = folder_paths.get_filename_list("loras")
+        if isinstance(files, (list, tuple)):
+            return [opt for opt in files if isinstance(opt, str)]
+    except Exception:
+        pass
+    return None
+
+
+def _resolve_field_options(
+    class_type: str,
+    field: str,
+    combo_map: dict[str, list[str]],
+    *,
+    object_info_provider: Callable[[str], Any] | Mapping[str, Any] | None,
+    node_mappings: Mapping[str, Any],
+    combo_cache: dict[str, dict[str, list[str]] | None],
+) -> list[str] | None:
+    if field in combo_map:
+        return combo_map[field]
+
+    group_match = _DYNAMIC_GROUP_FIELD_RE.match(field)
+    if group_match:
+        wildcard_key = f"{group_match.group(1)}.*.{group_match.group(3)}"
+        if wildcard_key in combo_map:
+            return combo_map[wildcard_key]
+
+    is_rgthree_lora = class_type == _RGTHREE_LORA_CLASS and bool(_RGTHREE_LORA_FIELD_RE.match(field))
+    is_comfy_stack_lora = class_type in _COMFY_LORA_STACK_CLASSES and bool(_COMFY_LORA_STACK_FIELD_RE.match(field))
+    if is_rgthree_lora or is_comfy_stack_lora:
+        return _get_fallback_lora_options(
+            object_info_provider=object_info_provider,
+            node_mappings=node_mappings,
+            combo_cache=combo_cache,
+        )
+    return None
+
+
 def run_preflight(
     requirements: Mapping[str, Any] | None,
     *,
@@ -284,6 +440,10 @@ def run_preflight(
             raise ValueError("modelRefs 条目缺少 field")
         if not isinstance(value, str) or not value:
             continue
+        if class_type == _RGTHREE_LORA_CLASS and value == "None":
+            continue
+        if _is_lora_ref_disabled_in_prompt(prompt, class_type, field, value):
+            continue
 
         if class_type not in combo_cache:
             combo_cache[class_type] = _extract_combo_options_for_node(
@@ -299,11 +459,18 @@ def run_preflight(
                 missing_nodes.append(class_type)
             continue
 
-        if field not in combo_map:
+        options = _resolve_field_options(
+            class_type,
+            field,
+            combo_map,
+            object_info_provider=object_info_provider,
+            node_mappings=resolved_mappings,
+            combo_cache=combo_cache,
+        )
+        if options is None:
             # Non-combo field (e.g. free-form STRING); cannot validate against a fixed option list.
             continue
 
-        options = combo_map[field]
         matched, remapped = _resolve_model_option(value, options)
         if matched:
             if remapped is not None:

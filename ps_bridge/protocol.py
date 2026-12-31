@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from typing import Any
 
@@ -91,7 +92,8 @@ POST_PROCESS_MODES = (
 )
 POST_PROCESS_SET = frozenset(POST_PROCESS_MODES)
 
-PARAM_TYPES = frozenset({"picker", "segments", "slider", "toggle", "textfield", "number"})
+PARAM_TYPES = frozenset({"picker", "segments", "slider", "toggle", "textfield", "number", "lora_stack"})
+LORA_STACK_FORMATS = frozenset({"comfy_group", "rgthree"})
 
 WORKFLOW_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -189,10 +191,53 @@ def validate_workflow_package(data: Any) -> dict[str, Any]:
     for param in params:
         if not isinstance(param, dict):
             raise ValueError("binding.params 条目必须是对象")
-        if param.get("type") not in PARAM_TYPES:
-            raise ValueError(f"不支持的参数控件类型: {param.get('type')}")
+        param_type = param.get("type")
+        if param_type not in PARAM_TYPES:
+            raise ValueError(f"不支持的参数控件类型: {param_type}")
         if param.get("placement") not in {"primary", "advanced"}:
             raise ValueError(f"不支持的参数位置: {param.get('placement')}")
+        param_format = param.get("format")
+        if param_type == "lora_stack":
+            if param_format not in LORA_STACK_FORMATS:
+                raise ValueError(f"不支持的 lora_stack 格式: {param_format}")
+            default_val = param.get("defaultValue")
+            if default_val is not None:
+                if not isinstance(default_val, str):
+                    raise ValueError("lora_stack 的 defaultValue 必须是 JSON 字符串")
+                try:
+                    parsed_items = json.loads(default_val)
+                except json.JSONDecodeError as err:
+                    raise ValueError(f"lora_stack 的 defaultValue 不是合法 JSON: {err}") from err
+                if not isinstance(parsed_items, list):
+                    raise ValueError("lora_stack 的 defaultValue 必须是 JSON 数组")
+                for item in parsed_items:
+                    if not isinstance(item, dict):
+                        raise ValueError("lora_stack 数组项必须是对象")
+                    if not isinstance(item.get("name"), str):
+                        raise ValueError("lora_stack 数组项缺少字符串字段 name")
+                    strength = item.get("strength")
+                    if isinstance(strength, bool) or not isinstance(strength, (int, float)) or not math.isfinite(strength):
+                        raise ValueError("lora_stack 数组项的 strength 必须是有限数值")
+                    if type(item.get("enabled")) is not bool:
+                        raise ValueError("lora_stack 数组项的 enabled 必须是布尔值")
+        elif param_format is not None and param_format not in LORA_STACK_FORMATS:
+            raise ValueError(f"不支持的参数格式: {param_format}")
+
+        max_items = param.get("maxItems")
+        if max_items is not None and (type(max_items) is not int or max_items < 1):
+            raise ValueError("参数 maxItems 必须是正整数")
+
+        min_val = param.get("min")
+        max_val = param.get("max")
+        step_val = param.get("step")
+        if min_val is not None and (isinstance(min_val, bool) or not isinstance(min_val, (int, float)) or not math.isfinite(min_val)):
+            raise ValueError("参数 min 必须是有限数值")
+        if max_val is not None and (isinstance(max_val, bool) or not isinstance(max_val, (int, float)) or not math.isfinite(max_val)):
+            raise ValueError("参数 max 必须是有限数值")
+        if min_val is not None and max_val is not None and min_val >= max_val:
+            raise ValueError("参数 min 必须小于 max")
+        if step_val is not None and (isinstance(step_val, bool) or not isinstance(step_val, (int, float)) or not math.isfinite(step_val) or step_val <= 0):
+            raise ValueError("参数 step 必须是正的有限数值")
     outputs = binding.get("outputs")
     if not isinstance(outputs, list):
         raise ValueError("binding.outputs 必须是数组")

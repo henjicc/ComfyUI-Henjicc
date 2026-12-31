@@ -449,5 +449,60 @@
         "name": "保存到输出目录"
       }
     }
+  },
+  "HenjiccPSOption": {
+    "display_name": "PS 选项",
+    "inputs": {
+      "label": {
+        "name": "参数名称"
+      },
+      "placement": {
+        "name": "显示位置"
+      },
+      "control": {
+        "name": "控件类型"
+      },
+      "control_choices": {
+        "name": "选项列表"
+      },
+      "control_value": {
+        "name": "当前值"
+      },
+      "control_min": {
+        "name": "最小值"
+      },
+      "control_max": {
+        "name": "最大值"
+      },
+      "control_step": {
+        "name": "步长"
+      },
+      "control_integer": {
+        "name": "整数"
+      },
+      "choices": {
+        "name": "选项列表"
+      },
+      "value": {
+        "name": "当前值"
+      },
+      "min": {
+        "name": "最小值"
+      },
+      "max": {
+        "name": "最大值"
+      },
+      "step": {
+        "name": "步长"
+      },
+      "integer": {
+        "name": "整数"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "值"
+      }
+    }
   }
 }

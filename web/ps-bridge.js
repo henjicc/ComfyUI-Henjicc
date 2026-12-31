@@ -39,6 +39,10 @@ const DEFAULT_AUTO_EXPOSED_CLASSES = new Set([
     "DetailerForEach",
     "LoraLoader",
     "LoraLoaderModelOnly",
+    "LoadLoraModel",
+    "LoadLoraTextEncoder",
+    "Power Lora Loader (rgthree)",
+    "HenjiccPSOption",
     "PrimitiveString",
     "PrimitiveStringMultiline",
     "PrimitiveInt",
@@ -610,9 +614,8 @@ async function syncCurrentWorkflow(options = {}) {
     }
 }
 
-function toggleExposeSelectedNodes() {
-    const nodes = getSelectedNodes();
-    if (nodes.length === 0) return;
+function toggleExposeNodes(nodes) {
+    if (!Array.isArray(nodes) || nodes.length === 0) return;
 
     const currentlyExposed = isNodeCurrentlyExposed(nodes[0]);
     const targetExpose = !currentlyExposed;
@@ -631,6 +634,10 @@ function toggleExposeSelectedNodes() {
         "info",
         t(targetExpose ? "已设置节点在 PS 中显示参数" : "已设置节点在 PS 中隐藏参数"),
     );
+}
+
+function toggleExposeSelectedNodes() {
+    toggleExposeNodes(getSelectedNodes());
 }
 
 function toggleOutputRoleOnSelected(role, setMsg, clearMsg) {
@@ -762,6 +769,21 @@ app.registerExtension({
             commands.push(CMD_MARK_LAYER);
         }
         return commands;
+    },
+
+    getNodeMenuItems(node) {
+        if (!isGraphNode(node)) return [];
+        const exposed = isNodeCurrentlyExposed(node);
+        return [
+            {
+                content: t(exposed ? "在 PS 中隐藏参数" : "在 PS 中显示参数"),
+                callback: () => {
+                    const selected = getSelectedNodes();
+                    const targets = selected.includes(node) ? selected : [node];
+                    toggleExposeNodes(targets);
+                },
+            },
+        ];
     },
 
     setup() {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -39,6 +40,10 @@ from .svg_sanitize import extract_svg_from_text, sanitize_svg_bytes
 
 MASK_OUTPUT_ROLES = frozenset({"ps_mask", "ps_selection"})
 IMAGE_OUTPUT_ROLES = frozenset({"edit_result", "generated_layer", "rgba_cutout", "layer_stack"})
+OPTION_PLACEMENTS = ("primary", "advanced")
+OPTION_PLACEMENT_SET = frozenset(OPTION_PLACEMENTS)
+OPTION_CONTROL_KINDS = ("dropdown", "slider", "toggle", "text")
+OPTION_CONTROL_KIND_SET = frozenset(OPTION_CONTROL_KINDS)
 OUTPUT_FILENAME_PREFIX = "henjicc_ps_out"
 _LAYER_NAME_SPLIT_RE = re.compile(r"[,，\r\n]+")
 
@@ -767,4 +772,159 @@ class HenjiccOutput(io.ComfyNode):
         )
 
 
-PS_BRIDGE_NODES = [HenjiccLayerInput, HenjiccOutput]
+def _parse_option_choices(raw_choices: Any) -> list[tuple[str, str]]:
+    """Parse multiline dropdown choices ('Label=Value' or 'Value') into (label, value) pairs."""
+    if not isinstance(raw_choices, str):
+        return []
+    parsed: list[tuple[str, str]] = []
+    seen_values: set[str] = set()
+    for line in raw_choices.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if "=" in stripped:
+            lhs, rhs = stripped.split("=", 1)
+            opt_label = lhs.strip()
+            opt_value = rhs.strip()
+            if opt_value:
+                entry = (opt_label or opt_value, opt_value)
+            elif opt_label:
+                entry = (opt_label, opt_label)
+            else:
+                continue
+        else:
+            entry = (stripped, stripped)
+        if entry[1] in seen_values:
+            continue
+        seen_values.add(entry[1])
+        parsed.append(entry)
+    return parsed
+
+
+def _require_finite_number(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        fail(f"PS 选项的 {name} 必须是有限数值", f"PS Option {name} must be a finite number")
+    return float(value)
+
+
+class HenjiccPSOption(io.ComfyNode):
+    """Custom Photoshop parameter node exposing dropdown, slider, toggle, or text options."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="HenjiccPSOption",
+            display_name="PS Option",
+            category="Henjicc/PS",
+            inputs=[
+                io.String.Input("label", default="", multiline=False, optional=True),
+                io.Combo.Input("placement", options=list(OPTION_PLACEMENTS), default="primary"),
+                io.DynamicCombo.Input(
+                    "control",
+                    options=[
+                        io.DynamicCombo.Option(
+                            "dropdown",
+                            [
+                                io.String.Input("choices", default="", multiline=True),
+                                io.String.Input("value", default="", multiline=False),
+                            ],
+                        ),
+                        io.DynamicCombo.Option(
+                            "slider",
+                            [
+                                io.Float.Input("value", default=0.5, min=-1e9, max=1e9, step=0.01),
+                                io.Float.Input("min", default=0.0, min=-1e9, max=1e9, step=0.01),
+                                io.Float.Input("max", default=1.0, min=-1e9, max=1e9, step=0.01),
+                                io.Float.Input("step", default=0.05, min=1e-6, max=1e9, step=0.01),
+                                io.Boolean.Input("integer", default=False),
+                            ],
+                        ),
+                        io.DynamicCombo.Option(
+                            "toggle",
+                            [
+                                io.Boolean.Input("value", default=False),
+                            ],
+                        ),
+                        io.DynamicCombo.Option(
+                            "text",
+                            [
+                                io.String.Input("value", default="", multiline=True),
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+            outputs=[
+                io.AnyType.Output("value"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        control: io.DynamicCombo.Type,
+        placement: str = "primary",
+        label: str = "",
+    ) -> io.NodeOutput:
+        if placement not in OPTION_PLACEMENT_SET:
+            fail(f"不支持的显示位置：{placement}", f"Unsupported placement: {placement}")
+
+        if isinstance(control, str):
+            cfg: dict[str, Any] = {"control": control}
+        elif isinstance(control, dict):
+            cfg = {k: v for k, v in control.items() if v is not None}
+        else:
+            fail("PS 选项控件配置无效", "Invalid PS Option control configuration")
+
+        kind = cfg.get("control")
+        if kind not in OPTION_CONTROL_KIND_SET:
+            fail(f"不支持的控件类型：{kind}", f"Unsupported control kind: {kind}")
+
+        if kind == "dropdown":
+            choices = _parse_option_choices(cfg.get("choices", ""))
+            if not choices:
+                fail(
+                    "PS 选项的下拉选项不能为空，请至少填写一行选项",
+                    "PS Option dropdown choices cannot be empty; provide at least one option line",
+                )
+            raw_val = cfg.get("value", "")
+            if not isinstance(raw_val, str):
+                fail("PS 选项的下拉当前值必须是字符串", "PS Option dropdown value must be a string")
+            out_val = raw_val if raw_val else choices[0][1]
+            return io.NodeOutput(out_val)
+
+        if kind == "slider":
+            num_val = _require_finite_number(cfg.get("value", 0.5), "value")
+            min_val = _require_finite_number(cfg.get("min", 0.0), "min")
+            max_val = _require_finite_number(cfg.get("max", 1.0), "max")
+            step_val = _require_finite_number(cfg.get("step", 0.05), "step")
+            if min_val >= max_val:
+                fail(
+                    f"PS 选项的最小值（{min_val}）必须小于最大值（{max_val}）",
+                    f"PS Option min ({min_val}) must be less than max ({max_val})",
+                )
+            if step_val <= 0:
+                fail("PS 选项的步长必须大于 0", "PS Option step must be greater than 0")
+            if num_val < min_val or num_val > max_val:
+                fail(
+                    f"PS 选项的数值 {num_val} 超出范围 [{min_val}, {max_val}]",
+                    f"PS Option value {num_val} is out of range [{min_val}, {max_val}]",
+                )
+            is_integer = cfg.get("integer", False)
+            if type(is_integer) is not bool:
+                fail("PS 选项的 integer 必须是布尔值", "PS Option integer flag must be a boolean")
+            return io.NodeOutput(int(round(num_val)) if is_integer else float(num_val))
+
+        if kind == "toggle":
+            bool_val = cfg.get("value", False)
+            if type(bool_val) is not bool:
+                fail("PS 选项的开关值必须是布尔值", "PS Option toggle value must be a boolean")
+            return io.NodeOutput(bool_val)
+
+        text_val = cfg.get("value", "")
+        if not isinstance(text_val, str):
+            fail("PS 选项的文本值必须是字符串", "PS Option text value must be a string")
+        return io.NodeOutput(text_val)
+
+
+PS_BRIDGE_NODES = [HenjiccLayerInput, HenjiccOutput, HenjiccPSOption]

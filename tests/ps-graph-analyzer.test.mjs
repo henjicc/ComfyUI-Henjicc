@@ -989,6 +989,377 @@ test("ps-bridge registers afterLoadGraph and panel updates immediately across co
     }
 });
 
+test("lora_stack (comfy_group & rgthree), normal LoRA primary placement & title labels, and linked LoRA exclusion", () => {
+    // 1. Multiple normal LoRAs: distinct titles -> no suffix; duplicate titles -> 1-based sequence, never (nodeId)
+    const multiLoraPrompt = {
+        "1": { class_type: "UNETLoader", inputs: { unet_name: "m.safetensors" } },
+        "2": {
+            class_type: "LoraLoaderModelOnly",
+            inputs: { model: ["1", 0], lora_name: "sub\\style.safetensors", strength_model: 3.0 },
+            _meta: { title: "Style" },
+        },
+        "3": {
+            class_type: "LoraLoader",
+            inputs: { model: ["2", 0], lora_name: "detail.safetensors", strength_model: 0, strength_clip: 0 },
+            _meta: { title: "Style" },
+        },
+        "4": {
+            class_type: "LoraLoaderModelOnly",
+            inputs: { model: ["3", 0], lora_name: ["9", 0], strength_model: 0.5 },
+            _meta: { title: "Linked Name" },
+        },
+        "5": {
+            class_type: "LoadLoraModel",
+            inputs: {
+                model: ["4", 0],
+                "loras.0.lora_name": ["9", 0],
+                "loras.0.strength": 0.8,
+                "loras.0.enabled": true,
+            },
+            _meta: { title: "Linked Stack" },
+        },
+        "6": {
+            class_type: "LoadLoraTextEncoder",
+            inputs: {
+                "loras.0.lora_name": "clip\\a.safetensors",
+                "loras.0.strength": -2.5,
+                "loras.0.enabled": true,
+                "loras.1.lora_name": "clip\\off.safetensors",
+                "loras.1.strength": 0.5,
+                "loras.1.enabled": false,
+            },
+            _meta: { title: "Text Stack" },
+        },
+        "7": {
+            class_type: "Power Lora Loader (rgthree)",
+            inputs: {
+                model: ["5", 0],
+                lora_1: { on: true, lora: "rg\\one.safetensors", strength: 0.9, strengthTwo: 0.4 },
+                lora_2: { on: false, lora: "rg\\disabled.safetensors", strength: 0.8 },
+            },
+            _meta: { title: "Power Stack" },
+        },
+        "8": { class_type: "SaveImage", inputs: { images: ["7", 0] } },
+        "9": { class_type: "PrimitiveString", inputs: { value: "dyn.safetensors" } },
+    };
+
+    const pkg = analyzeComfyPrompt(multiLoraPrompt, { name: "Multi LoRA" });
+    const byId = Object.fromEntries(pkg.binding.params.map(p => [p.id, p]));
+
+    // Normal LoRAs: primary placement, no "(2)" nodeId, duplicate "Style" gets 1 / 2, strength=3 expands max to 3
+    assert.equal(byId.node_2_lora_name.placement, "primary");
+    assert.equal(byId.node_2_lora_name.label, "Style 1");
+    assert.equal(byId.node_2_strength_model.label, "Style 1 Strength");
+    assert.equal(byId.node_2_strength_model.max, 3);
+    assert.equal(byId.node_3_lora_name.label, "Style 2");
+    assert.equal(byId.node_3_strength_model.label, "Style 2 Strength");
+
+    // Linked lora_name on node 4 is NOT taken over, and linked stack on node 5 is NOT taken over
+    assert.equal(byId.node_4_lora_name, undefined);
+    assert.equal(byId.node_5_loras, undefined);
+
+    // LoadLoraTextEncoder stack: min expanded to -2.5, backslash preserved, maxItems=20
+    assert.equal(byId.node_6_loras.type, "lora_stack");
+    assert.equal(byId.node_6_loras.format, "comfy_group");
+    assert.equal(byId.node_6_loras.label, "Text Stack");
+    assert.equal(byId.node_6_loras.placement, "primary");
+    assert.equal(byId.node_6_loras.min, -2.5);
+    assert.equal(byId.node_6_loras.max, 2);
+    assert.equal(byId.node_6_loras.maxItems, 20);
+    assert.deepEqual(JSON.parse(byId.node_6_loras.defaultValue), [
+        { name: "clip\\a.safetensors", strength: -2.5, enabled: true },
+        { name: "clip\\off.safetensors", strength: 0.5, enabled: false },
+    ]);
+
+    // rgthree stack: strengthTwo stripped from defaultValue, backslash preserved
+    assert.equal(byId.node_7_loras.type, "lora_stack");
+    assert.equal(byId.node_7_loras.format, "rgthree");
+    assert.equal(byId.node_7_loras.label, "Power Stack");
+    assert.deepEqual(JSON.parse(byId.node_7_loras.defaultValue), [
+        { name: "rg\\one.safetensors", strength: 0.9, enabled: true },
+        { name: "rg\\disabled.safetensors", strength: 0.8, enabled: false },
+    ]);
+
+    // Model dependency refs exclude zero-strength normal LoRA (node 3) and disabled stack rows (node 6 row 1, node 7 lora_2)
+    const refValues = pkg.requirements.modelRefs.map(r => `${r.classType}:${r.field}=${r.value}`);
+    assert.ok(refValues.includes("LoraLoaderModelOnly:lora_name=sub\\style.safetensors"));
+    assert.ok(refValues.includes("LoadLoraTextEncoder:loras.0.lora_name=clip\\a.safetensors"));
+    assert.ok(refValues.includes("Power Lora Loader (rgthree):lora_1.lora=rg\\one.safetensors"));
+    assert.ok(!refValues.some(v => v.includes("detail.safetensors")));
+    assert.ok(!refValues.some(v => v.includes("clip\\off.safetensors")));
+    assert.ok(!refValues.some(v => v.includes("rg\\disabled.safetensors")));
+
+    const validated = validatePackagesWithPython([pkg]);
+    assert.equal(validated[0].pyHash, pkg.contentHash);
+});
+
+test("HenjiccPSOption deduplicates prompt/seed/size sources and showNodes preserves order/min/max/step across round-trips", () => {
+    const prompt = {
+        "1": {
+            class_type: "HenjiccPSOption",
+            inputs: { label: "Prompt", placement: "primary", control: "text", "control.value": "city" },
+        },
+        "2": { class_type: "CLIPTextEncode", inputs: { text: ["1", 0] } },
+        "3": {
+            class_type: "HenjiccPSOption",
+            inputs: {
+                label: "Seed",
+                placement: "advanced",
+                control: "slider",
+                "control.value": 42,
+                "control.min": 0,
+                "control.max": 99999,
+                "control.step": 1,
+                "control.integer": true,
+            },
+        },
+        "4": {
+            class_type: "HenjiccPSOption",
+            inputs: {
+                label: "Width",
+                placement: "advanced",
+                control: "slider",
+                "control.value": 1024,
+                "control.min": 256,
+                "control.max": 2048,
+                "control.step": 64,
+                "control.integer": true,
+            },
+        },
+        "5": { class_type: "EmptyLatentImage", inputs: { width: ["4", 0], height: 1024, batch_size: 1 } },
+        "6": {
+            class_type: "HenjiccPSOption",
+            inputs: {
+                label: "Look",
+                placement: "primary",
+                control: "dropdown",
+                "control.choices": "Soft=soft\nBold=bold",
+                "control.value": "",
+            },
+        },
+        "7": {
+            class_type: "KSampler",
+            inputs: { positive: ["2", 0], latent_image: ["5", 0], seed: ["3", 0], cfg: 7, denoise: 0.8 },
+        },
+        "8": { class_type: "SaveImage", inputs: { images: ["7", 0] } },
+    };
+
+    const uiGraph = { nodes: [], links: [], extra: {} };
+    writeNodeOverride(uiGraph, "7", { field: "cfg", label: "CFG", placement: "primary", order: 0, min: 1, max: 15, step: 0.5 });
+    // Invalid min/max on non-numeric dropdown should be ignored; valid order/label preserved
+    writeNodeOverride(uiGraph, "6", { field: "control.value", label: "Look Mode", placement: "advanced", order: 1, min: 0, max: 5, step: 1 });
+    // Invalid range (min >= max) and non-positive step ignored
+    writeNodeOverride(uiGraph, "7", { field: "denoise", min: 5, max: 1, step: -0.5 });
+
+    const roundTripped = readGraphOverrides(uiGraph);
+    const cfgRule = roundTripped.showNodes.find(e => typeof e === "object" && e.nodeId === "7" && e.field === "cfg");
+    assert.deepEqual(cfgRule, {
+        nodeId: "7",
+        field: "cfg",
+        label: "CFG",
+        placement: "primary",
+        order: 0,
+        min: 1,
+        max: 15,
+        step: 0.5,
+    });
+
+    const pkg = analyzeComfyPrompt(prompt, { uiWorkflow: uiGraph });
+    assert.deepEqual(pkg.binding.inputs.prompt, { nodeId: "1", field: "control.value", kind: "text" });
+    assert.deepEqual(pkg.binding.inputs.seeds, [{ nodeId: "3", field: "control.value", mode: "randomize" }]);
+    assert.deepEqual(pkg.binding.inputs.size.widthTarget, { nodeId: "4", field: "control.value" });
+
+    // Nodes 1, 3, 4 are bound to prompt/seed/size -> must NOT duplicate in params
+    assert.deepEqual(pkg.binding.params.map(p => p.id), ["node_7_cfg", "node_6_control_value", "node_7_denoise"]);
+    assert.equal(pkg.binding.params[0].type, "slider");
+    assert.equal(pkg.binding.params[0].min, 1);
+    assert.equal(pkg.binding.params[0].max, 15);
+    assert.equal(pkg.binding.params[0].step, 0.5);
+    assert.equal(pkg.binding.params[1].type, "picker");
+    assert.equal(pkg.binding.params[1].defaultValue, "soft");
+    assert.equal(pkg.binding.params[1].dynamicEnum, undefined);
+    assert.equal(pkg.binding.params[1].min, undefined);
+    assert.equal(pkg.binding.params[2].min, 0);
+    assert.equal(pkg.binding.params[2].max, 1);
+    assert.equal(pkg.binding.params[2].step, 0.05);
+
+    const validated = validatePackagesWithPython([pkg]);
+    assert.equal(validated[0].pyHash, pkg.contentHash);
+});
+
+test("sidebar parameter editor persists rename/placement/order/range into extra.henjicc_ps and preserves rename focus", async () => {
+    class FakeEl {
+        constructor(tag) {
+            this.tagName = tag.toUpperCase();
+            this.className = "";
+            this.textContent = "";
+            this.value = "";
+            this.checked = false;
+            this.disabled = false;
+            this.type = "";
+            this.children = [];
+            this.attributes = {};
+            this.dataset = {};
+            this.listeners = {};
+            this.parentElement = null;
+            this.isConnected = true;
+            this.selectionStart = 0;
+            this.selectionEnd = 0;
+            this.focused = false;
+        }
+        append(...nodes) {
+            for (const n of nodes) {
+                if (n && typeof n === "object" && n.tagName === "#FRAGMENT") {
+                    this.append(...n.children);
+                    continue;
+                }
+                if (n && typeof n === "object") {
+                    n.parentElement = this;
+                    this.children.push(n);
+                }
+            }
+        }
+        replaceChildren(...nodes) {
+            this.children = [];
+            this.append(...nodes);
+        }
+        setAttribute(k, v) { this.attributes[k] = String(v); }
+        addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+        removeEventListener() {}
+        dispatch(type, event = {}) {
+            for (const fn of this.listeners[type] ?? []) fn(event);
+        }
+        contains(target) {
+            if (target === this) return true;
+            return this.children.some(c => c.contains?.(target));
+        }
+        focus() {
+            this.focused = true;
+            globalThis.document.activeElement = this;
+        }
+        blur() {
+            this.focused = false;
+            if (globalThis.document.activeElement === this) {
+                globalThis.document.activeElement = null;
+            }
+        }
+        setSelectionRange(start, end) {
+            this.selectionStart = start;
+            this.selectionEnd = end;
+        }
+        remove() {
+            this.parentElement = null;
+            this.isConnected = false;
+        }
+        findByClass(cls) {
+            if (this.className.split(/\s+/).includes(cls)) return this;
+            for (const c of this.children) {
+                const hit = c.findByClass?.(cls);
+                if (hit) return hit;
+            }
+            return null;
+        }
+        findAllByClass(cls, out = []) {
+            if (this.className.split(/\s+/).includes(cls)) out.push(this);
+            for (const c of this.children) c.findAllByClass?.(cls, out);
+            return out;
+        }
+    }
+
+    const prevDocument = globalThis.document;
+    const prevHTMLInputElement = globalThis.HTMLInputElement;
+    globalThis.HTMLInputElement = FakeEl;
+    globalThis.document = {
+        documentElement: { lang: "zh-CN" },
+        activeElement: null,
+        createElement: tag => new FakeEl(tag),
+        createElementNS: (_ns, tag) => new FakeEl(tag),
+        createDocumentFragment: () => new FakeEl("#fragment"),
+    };
+
+    try {
+        const graph = {
+            extra: {},
+            _prompt: {
+                "1": { class_type: "CLIPTextEncode", inputs: { text: "flower" } },
+                "2": { class_type: "PrimitiveFloat", inputs: { value: 3.5 }, _meta: { title: "Guidance" } },
+                "3": { class_type: "KSampler", inputs: { positive: ["1", 0], cfg: ["2", 0], seed: 1, denoise: 0.7 } },
+                "4": { class_type: "SaveImage", inputs: { images: ["3", 0] } },
+            },
+        };
+        const mockApp = {
+            graph,
+            extensionManager: { workflow: { activeWorkflow: { instanceId: "tab-1", filename: "wf.json" } } },
+            ui: { settings: { getSettingValue: () => "zh-CN", addEventListener() {}, removeEventListener() {} } },
+            async graphToPrompt(g) { return { output: g._prompt }; },
+        };
+        const mockApi = {
+            async fetchApi() { return { ok: true, async json() { return { workflows: [] }; } }; },
+        };
+
+        const container = new FakeEl("div");
+        const panel = createPsBridgePanel({ container, app: mockApp, api: mockApi, onSync: async () => null, onNotify: () => {} });
+        await panel.refreshDraft();
+
+        // Open customize section
+        container.findByClass("ps-collapse-toggle").dispatch("click");
+        await panel.refreshDraft();
+
+        const rows = container.findAllByClass("ps-param-item");
+        assert.equal(rows.length, 2);
+
+        // Simulate typing into second param rename input, then an unrelated re-render fires mid-typing
+        const secondLabelInput = rows[1].findByClass("ps-param-label-input");
+        secondLabelInput.focus();
+        secondLabelInput.value = "引导系";
+        secondLabelInput.setSelectionRange(3, 3);
+        panel.render();
+
+        const restored = globalThis.document.activeElement;
+        assert.equal(restored?.dataset?.focusKey, "param:2:value:label");
+        assert.equal(restored?.value, "引导系");
+        assert.equal(restored?.selectionStart, 3);
+        assert.equal(restored?.selectionEnd, 3);
+
+        // Commit rename -> writes into graph.extra.henjicc_ps
+        restored.value = "引导强度";
+        restored.blur();
+        restored.dispatch("change");
+        await panel.refreshDraft();
+
+        // Move second item up -> swaps order in graph.extra.henjicc_ps
+        const afterRenameRows = container.findAllByClass("ps-param-item");
+        const moveButtons = afterRenameRows[1].findAllByClass("ps-param-move-btn");
+        moveButtons[0].dispatch("click");
+        await panel.refreshDraft();
+
+        // Toggle placement on first item (now node 2 Guidance) to primary
+        const afterMoveRows = container.findAllByClass("ps-param-item");
+        assert.equal(afterMoveRows[0].findByClass("ps-param-label-input").value, "引导强度");
+        afterMoveRows[0].findByClass("ps-param-placement").dispatch("click");
+        await panel.refreshDraft();
+
+        // Edit min/max/step on first item
+        const rangeInputs = container.findAllByClass("ps-param-item")[0].findAllByClass("ps-param-num");
+        const minInput = rangeInputs[0].children[1];
+        minInput.value = "1";
+        minInput.dispatch("change");
+        await panel.refreshDraft();
+
+        const savedOverrides = readGraphOverrides(graph);
+        const guidanceEntry = savedOverrides.showNodes.find(e => typeof e === "object" && e.nodeId === "2" && e.field === "value");
+        assert.equal(guidanceEntry.label, "引导强度");
+        assert.equal(guidanceEntry.placement, "primary");
+        assert.equal(guidanceEntry.order, 0);
+        assert.equal(guidanceEntry.min, 1);
+
+        panel.dispose();
+    } finally {
+        globalThis.document = prevDocument;
+        globalThis.HTMLInputElement = prevHTMLInputElement;
+    }
+});
+
 // The same fixture is tested in henji-ai-ps against its own analyzer.
 const contract = JSON.parse(
     await readFile(path.join(REPO_ROOT, "tests/fixtures/bridge-contract-v1.json"), "utf8"),
@@ -1000,7 +1371,11 @@ test("shared bridge contract: protocol version", () => {
 
 for (const entry of contract.cases) {
     test(`shared bridge contract: ${entry.name}`, () => {
-        const options = entry.objectInfo ? { objectInfo: entry.objectInfo } : {};
+        const options = {
+            ...(entry.objectInfo ? { objectInfo: entry.objectInfo } : {}),
+            ...(entry.overrides ? { overrides: entry.overrides } : {}),
+            ...(entry.uiWorkflow ? { uiWorkflow: entry.uiWorkflow } : {}),
+        };
         assert.deepEqual(assessPsCompatibility(entry.prompt, options), entry.compatibility);
         if (!entry.expected) return;
         const pkg = analyzeComfyPrompt(entry.prompt, options);

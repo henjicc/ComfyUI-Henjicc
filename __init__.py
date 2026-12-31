@@ -11,7 +11,7 @@ from .image.preset_nodes import HenjiccResolutionBoard, register_preset_routes
 from .audio.music_nodes import HenjiccAudioMix
 from .text.omni_nodes import HenjiccOmniPrompt
 from .text.visual_prompt_nodes import HenjiccVisualPrompt
-from .ps_bridge import HenjiccLayerInput, HenjiccOutput, register_ps_bridge_routes
+from .ps_bridge import HenjiccLayerInput, HenjiccOutput, HenjiccPSOption, register_ps_bridge_routes
 
 __author__ = "痕继痕迹 (henjicc)"
 WEB_DIRECTORY = "./web"
@@ -30,7 +30,7 @@ class HenjiccExtension(ComfyExtension):
                 HenjiccMiniMaxMedia, HenjiccH3RoleInputs, HenjiccH3VideoOutput,
                 HenjiccAudioMix, HenjiccResolutionBoard,
                 HenjiccOmniPrompt, HenjiccVisualPrompt,
-                HenjiccLayerInput, HenjiccOutput]
+                HenjiccLayerInput, HenjiccOutput, HenjiccPSOption]
 
 
 async def comfy_entrypoint():

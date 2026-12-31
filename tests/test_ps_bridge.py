@@ -125,6 +125,54 @@ class TestSharedBridgeContract(unittest.TestCase):
                     protocol.canonical_content_hash(case["prompt"], case["expected"]["binding"]),
                     case["expected"]["contentHash"],
                 )
+                pkg = {
+                    "schemaVersion": protocol.PROTOCOL_VERSION,
+                    "id": "wf_contract_check",
+                    "name": case["name"],
+                    "revision": 1,
+                    "updatedAt": "2026-12-23T00:00:00Z",
+                    "category": case["expected"]["category"],
+                    "bindingSource": case["expected"]["bindingSource"],
+                    "prompt": case["prompt"],
+                    "binding": case["expected"]["binding"],
+                    "requirements": case["expected"]["requirements"],
+                }
+                validated = protocol.validate_workflow_package(pkg)
+                self.assertEqual(validated["contentHash"], case["expected"]["contentHash"])
+
+    def test_protocol_validates_lora_stack_and_numeric_bounds(self):
+        valid_wf = _sample_workflow("wf_lora_stack")
+        valid_wf["binding"]["params"] = [
+            {
+                "id": "node_5_loras",
+                "nodeId": "5",
+                "field": "loras",
+                "label": "LoRA",
+                "placement": "primary",
+                "type": "lora_stack",
+                "format": "comfy_group",
+                "defaultValue": json.dumps([{"name": r"styles\a.safetensors", "strength": 0.8, "enabled": True}]),
+                "min": -2,
+                "max": 2,
+                "step": 0.05,
+                "maxItems": 20,
+            }
+        ]
+        validated = protocol.validate_workflow_package(valid_wf)
+        self.assertEqual(validated["binding"]["params"][0]["type"], "lora_stack")
+
+        for bad_param in (
+            {"id": "p", "type": "lora_stack", "placement": "primary", "format": "unknown"},
+            {"id": "p", "type": "lora_stack", "placement": "primary", "format": "rgthree", "defaultValue": "not-json"},
+            {"id": "p", "type": "lora_stack", "placement": "primary", "format": "rgthree", "defaultValue": json.dumps([{"name": "a", "strength": "bad", "enabled": True}])},
+            {"id": "p", "type": "lora_stack", "placement": "primary", "format": "comfy_group", "maxItems": 0},
+            {"id": "p", "type": "slider", "placement": "primary", "min": 5, "max": 2},
+            {"id": "p", "type": "slider", "placement": "primary", "min": 0, "max": 1, "step": 0},
+        ):
+            bad_wf = _sample_workflow("wf_bad_param")
+            bad_wf["binding"]["params"] = [bad_param]
+            with self.subTest(bad_param=bad_param), self.assertRaises(ValueError):
+                protocol.validate_workflow_package(bad_wf)
 
 
 class TestPsBridgeSecurity(unittest.TestCase):
@@ -762,6 +810,108 @@ class TestPreflight(unittest.TestCase):
         )
         self.assertFalse(res_fn["ok"])
         self.assertEqual(len(res_fn["missingModels"]), 1)
+
+    def test_lora_stack_and_rgthree_preflight_options_and_disabled_skip(self):
+        from comfy_api.latest import io
+        from comfy_api.latest._io import _DynamicGroup
+
+        available_loras = [r"styles\film.safetensors", "char/hero.safetensors", "detail/sharp.safetensors"]
+
+        class MockLoadLoraModel(io.ComfyNode):
+            @classmethod
+            def define_schema(cls):
+                return io.Schema(
+                    node_id="LoadLoraModel",
+                    inputs=[
+                        _DynamicGroup.Input(
+                            "loras",
+                            template=[
+                                io.Combo.Input("lora_name", options=available_loras),
+                                io.Float.Input("strength", default=1.0),
+                                io.Boolean.Input("enabled", default=True),
+                            ],
+                            min=1,
+                            max=20,
+                        )
+                    ],
+                    outputs=[],
+                )
+
+        class MockLoraLoaderModelOnly:
+            @classmethod
+            def INPUT_TYPES(cls):
+                return {"required": {"lora_name": (available_loras,)}}
+
+        class MockRgthreePowerLoraLoader:
+            @classmethod
+            def INPUT_TYPES(cls):
+                return {"required": {}, "optional": {"model": ("MODEL",)}}
+
+        node_mappings = {
+            "LoadLoraModel": MockLoadLoraModel,
+            "LoraLoaderModelOnly": MockLoraLoaderModelOnly,
+            "Power Lora Loader (rgthree)": MockRgthreePowerLoraLoader,
+        }
+
+        # Enabled missing LoRA in both LoadLoraModel & rgthree returns ranked availableOptions;
+        # disabled rows in prompt are skipped and do NOT block preflight.
+        prompt = {
+            "1": {
+                "class_type": "LoadLoraModel",
+                "inputs": {
+                    "loras.0.lora_name": "styles/film.safetensors",
+                    "loras.0.strength": 0.8,
+                    "loras.0.enabled": True,
+                    "loras.1.lora_name": "missing_disabled.safetensors",
+                    "loras.1.strength": 0.5,
+                    "loras.1.enabled": False,
+                },
+            },
+            "2": {
+                "class_type": "Power Lora Loader (rgthree)",
+                "inputs": {
+                    "lora_1": {"on": True, "lora": "char\\hero.safetensors", "strength": 0.9},
+                    "lora_2": {"on": False, "lora": "missing_rg_off.safetensors", "strength": 0.7},
+                },
+            },
+        }
+        res_ok = preflight_mod.run_preflight(
+            {
+                "nodeClasses": ["LoadLoraModel", "Power Lora Loader (rgthree)"],
+                "modelRefs": [
+                    {"classType": "LoadLoraModel", "field": "loras.0.lora_name", "value": "styles/film.safetensors"},
+                    {"classType": "LoadLoraModel", "field": "loras.1.lora_name", "value": "missing_disabled.safetensors"},
+                    {"classType": "Power Lora Loader (rgthree)", "field": "lora_1.lora", "value": r"char\hero.safetensors"},
+                    {"classType": "Power Lora Loader (rgthree)", "field": "lora_2.lora", "value": "missing_rg_off.safetensors"},
+                ],
+            },
+            prompt=prompt,
+            node_mappings=node_mappings,
+        )
+        self.assertTrue(res_ok["ok"], f"Disabled LoRAs should not fail preflight: {res_ok}")
+        self.assertEqual(
+            res_ok["pathRemaps"],
+            {
+                "styles/film.safetensors": r"styles\film.safetensors",
+                r"char\hero.safetensors": "char/hero.safetensors",
+            },
+        )
+
+        # Enabled missing LoRAs report missingModels with availableOptions populated
+        res_missing = preflight_mod.run_preflight(
+            {
+                "nodeClasses": ["LoadLoraModel", "Power Lora Loader (rgthree)"],
+                "modelRefs": [
+                    {"classType": "LoadLoraModel", "field": "loras.0.lora_name", "value": "missing_film.safetensors"},
+                    {"classType": "Power Lora Loader (rgthree)", "field": "lora_1.lora", "value": "missing_hero.safetensors"},
+                ],
+            },
+            node_mappings=node_mappings,
+        )
+        self.assertFalse(res_missing["ok"])
+        self.assertEqual(len(res_missing["missingModels"]), 2)
+        self.assertIn(r"styles\film.safetensors", res_missing["missingModels"][0]["availableOptions"])
+        self.assertIn("char/hero.safetensors", res_missing["missingModels"][1]["availableOptions"])
 
 
 class TestPsBridgeRoutes(unittest.IsolatedAsyncioTestCase):

@@ -17,8 +17,8 @@ template_version: 34
 
 | 入口 | 职责 |
 |---|---|
-| `__init__.py` | `comfy_entrypoint`、十二个节点注册、资源路由、PS 桥接路由及提交回调 |
-| `ps_bridge/` | Henji Bridge v1 协议契约、`HenjiccLayerInput`/`HenjiccOutput` V3 节点、`/henjicc/ps/*` 安全鉴权/Blob 去重缓存/工作流包仓库/Preflight 体检路由 |
+| `__init__.py` | `comfy_entrypoint`、十三个节点注册、资源路由、PS 桥接路由及提交回调 |
+| `ps_bridge/` | Henji Bridge v1 协议契约、`HenjiccLayerInput`/`HenjiccOutput`/`HenjiccPSOption` V3 节点、`/henjicc/ps/*` 安全鉴权/Blob 去重缓存/工作流包仓库/Preflight 体检路由 |
 | `library/image_library.py`、`library/audio_waveform.py` | input/output/temp 资源访问、评分标签及有界音频波形缓存 |
 | `media/media.py`、`media/media_nodes.py` | 素材序列化、稳定引用、路径边界、解码、模型连接识别及条件适配 |
 | `image/image_collection.py`、`image/image_nodes.py` | 有界图片读取、缩放、图片列表与十六槽分配 |
