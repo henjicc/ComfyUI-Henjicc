@@ -2,7 +2,7 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格与语义化版本（SemVer 2.0），作为 Comfy Registry、GitHub Release 与签名更新清单的唯一事实源。
 
-## [Unreleased]
+## [0.1.8] - 2027-01-02
 
 ### Photoshop 工作流同步
 
